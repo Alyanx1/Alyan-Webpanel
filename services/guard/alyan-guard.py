@@ -663,7 +663,7 @@ def enforce_cycle():
                 ssh_sessions[uname] = []
                 send_telegram_alert(bot_cfg, reason)
 
-        # ─── 2. Scan Xray Live Sessions & Byte Counters (Zeta-Aligned Engine) ───
+        # ─── 2. Scan Xray Live Sessions & Byte Counters (Dual-Timestamp Engine) ───
         xray_rows = conn.execute("SELECT * FROM xray_users").fetchall()
         xray_resync_needed = False
         xray_live: dict[str, dict] = {}
@@ -735,7 +735,7 @@ def enforce_cycle():
                 except Exception:
                     pass
 
-            # 2c. ZetaVPN Refresh: Refresh ONLY newest IP or actively-connecting IPs!
+            # 2c. Session Refresh: Refresh ONLY newest IP or actively-connecting IPs!
             # Disconnected IPs whose last_accept is older than keep_start DO NOT get refreshed!
             for email in active_emails:
                 ips = XRAY_RECENT_IPS.get(email)
@@ -771,7 +771,7 @@ def enforce_cycle():
                 email_ips = XRAY_RECENT_IPS.get(x_email, {})
                 active = {ip: ts[1] for ip, ts in email_ips.items() if ts[1] >= keep_start}
 
-                # Sibling collapse & sorting (Zeta pattern)
+                # Sibling collapse & sorting (Subnet /16 deduplication)
                 by_prefix: dict[str, tuple[str, float]] = {}
                 kept: list[str] = []
                 for ip, seen in active.items():

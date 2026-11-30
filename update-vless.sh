@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ═════════════════════════════════════════════════════════════════════════════
-#  🔥 ALYAN WEBPANEL — Clean Standard 20s ZetaVPN + Ultra-Low Ping Update
+#  🔥 ALYAN WEBPANEL — Clean Standard 20s Dual-Timestamp + Ultra-Low Ping Update
 #  1) Cleans temporary files, caches, and legacy test services
 #  2) Applies Anti-Bufferbloat BBR + fq + 16KB notsent_lowat + MTU probing
 #  3) Configures Dropbear & Alyan WS-Proxy cleanly
 #  4) Deploys Nginx Edge Router (Direct Xray proxy_pass) & HAProxy zero-copy
 #  5) Deploys Xray Core (bufferSize: 512, connIdle: 300, no ping-pong hacks)
-#  6) Deploys Alyan Guard (Original 20s ZetaVPN dual-timestamp engine)
+#  6) Deploys Alyan Guard (Clean 20s dual-timestamp engine)
 #  7) Syncs Xray & reloads all services cleanly
 # ═════════════════════════════════════════════════════════════════════════════
 set -euo pipefail
@@ -478,7 +478,7 @@ cat <<'EOF_XRAY_TPL' > /opt/alyan/templates/xray-config.json.tpl
 EOF_XRAY_TPL
 
 # ─── [5/6] Deploy Clean Alyan WSD & Guard Engine ──────────────────────────────
-echo "[5/6] Deploying clean Alyan Guard (ZetaVPN 20s Engine) & WSD..."
+echo "[5/6] Deploying clean Alyan Guard (Dual-Timestamp 20s Engine) & WSD..."
 mkdir -p /opt/alyan/services/wsd /opt/alyan/services/guard
 
 cat <<'EOF_ALYAN_WSD' > /opt/alyan/services/wsd/alyan-wsd.py
@@ -1536,7 +1536,7 @@ def enforce_cycle():
                 ssh_sessions[uname] = []
                 send_telegram_alert(bot_cfg, reason)
 
-        # ─── 2. Scan Xray Live Sessions & Byte Counters (Zeta-Aligned Engine) ───
+        # ─── 2. Scan Xray Live Sessions & Byte Counters (Dual-Timestamp Engine) ───
         xray_rows = conn.execute("SELECT * FROM xray_users").fetchall()
         xray_resync_needed = False
         xray_live: dict[str, dict] = {}
@@ -1608,7 +1608,7 @@ def enforce_cycle():
                 except Exception:
                     pass
 
-            # 2c. ZetaVPN Refresh: Refresh ONLY newest IP or actively-connecting IPs!
+            # 2c. Session Refresh: Refresh ONLY newest IP or actively-connecting IPs!
             # Disconnected IPs whose last_accept is older than keep_start DO NOT get refreshed!
             for email in active_emails:
                 ips = XRAY_RECENT_IPS.get(email)
@@ -1644,7 +1644,7 @@ def enforce_cycle():
                 email_ips = XRAY_RECENT_IPS.get(x_email, {})
                 active = {ip: ts[1] for ip, ts in email_ips.items() if ts[1] >= keep_start}
 
-                # Sibling collapse & sorting (Zeta pattern)
+                # Sibling collapse & sorting (Subnet /16 deduplication)
                 by_prefix: dict[str, tuple[str, float]] = {}
                 kept: list[str] = []
                 for ip, seen in active.items():
@@ -1781,7 +1781,7 @@ echo "════════════════════════�
 echo " ✅ ALYAN WEBPANEL — CLEAN STANDARD 20s & LOW PING PROFILE ACTIVE!"
 echo "    - Socket Bridge & Old Fixes: 100% Removed"
 echo "    - Nginx: Direct proxy_pass -> 127.0.0.1:20001 (Zero Latency)"
-echo "    - Guard: Clean 20s ZetaVPN Dual-Timestamp Engine"
+echo "    - Guard: Clean 20s Dual-Timestamp Engine"
 echo "    - Kernel & HAProxy: Anti-Bufferbloat (16KB cap) + 32KB Splicing"
 echo "    - SSH / Dropbear: 100% Untouched and Running"
 echo "════════════════════════════════════════════════════════════════════"
