@@ -91,7 +91,7 @@ global
     group haproxy
     daemon
     maxconn 65535
-    tune.bufsize 65536
+    tune.bufsize 32768
     tune.maxrewrite 8192
     tune.ssl.cachesize 100000
     tune.ssl.lifetime 600
@@ -106,6 +106,9 @@ defaults
     option  clitcpka
     option  srvtcpka
     option  abortonclose
+    option  tcp-smart-accept
+    option  tcp-smart-connect
+    option  splice-auto
     timeout connect 5s
     timeout client  4h
     timeout server  4h
@@ -118,7 +121,7 @@ defaults
 frontend fe_http_80
     bind *:80
     mode tcp
-    tcp-request inspect-delay 1s
+    tcp-request inspect-delay 300ms
 
     acl is_raw_ssh    payload(0,4) -m bin 5353482d
     acl is_acme       req.payload(0,0) -m sub /.well-known/acme-challenge/
@@ -135,7 +138,7 @@ frontend fe_http_80
 frontend fe_edge_443
     bind *:443
     mode tcp
-    tcp-request inspect-delay 1s
+    tcp-request inspect-delay 300ms
 
     acl is_raw_ssh  payload(0,4) -m bin 5353482d
     acl is_tls      req.ssl_hello_type 1
@@ -153,7 +156,7 @@ backend be_tls_loop
 frontend fe_tls_terminator
     bind 127.0.0.1:4443 accept-proxy ssl crt /etc/alyan/ssl/haproxy.pem alpn http/1.1
     mode tcp
-    tcp-request inspect-delay 1s
+    tcp-request inspect-delay 300ms
 
     acl is_ssh_ssl    payload(0,4) -m bin 5353482d
     acl is_xray       req.payload(0,0) -m sub -i /alyan-vless /alyan-vmess /alyan-trojan /alyan-xhttp alyan-vless-grpc
@@ -332,7 +335,7 @@ cat <<'EOF_XRAY_TPL' > /opt/alyan/templates/xray-config.json.tpl
         "statsUserUplink": true,
         "statsUserDownlink": true,
         "connIdle": 300,
-        "bufferSize": 1024,
+        "bufferSize": 512,
         "uplinkOnly": 15,
         "downlinkOnly": 30,
         "handshake": 10

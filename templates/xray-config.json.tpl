@@ -17,7 +17,7 @@
         "statsUserUplink": true,
         "statsUserDownlink": true,
         "connIdle": 300,
-        "bufferSize": 1024,
+        "bufferSize": 512,
         "uplinkOnly": 15,
         "downlinkOnly": 30,
         "handshake": 10
