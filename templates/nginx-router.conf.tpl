@@ -22,9 +22,9 @@ server {
         default_type "text/plain";
     }
 
-    # ─── Xray VLESS WebSocket (via Alyan Real-Time Socket Bridge) ─────────────
+    # ─── Xray VLESS WebSocket ────────────────────────────────────────────────
     location /alyan-vless {
-        proxy_pass http://127.0.0.1:8885;
+        proxy_pass http://127.0.0.1:20001;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -38,9 +38,9 @@ server {
         proxy_ignore_client_abort off;
     }
 
-    # ─── Xray VMess WebSocket (via Alyan Real-Time Socket Bridge) ─────────────
+    # ─── Xray VMess WebSocket ────────────────────────────────────────────────
     location /alyan-vmess {
-        proxy_pass http://127.0.0.1:8885;
+        proxy_pass http://127.0.0.1:20002;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -54,9 +54,9 @@ server {
         proxy_ignore_client_abort off;
     }
 
-    # ─── Xray Trojan WebSocket (via Alyan Real-Time Socket Bridge) ────────────
+    # ─── Xray Trojan WebSocket ───────────────────────────────────────────────
     location /alyan-trojan {
-        proxy_pass http://127.0.0.1:8885;
+        proxy_pass http://127.0.0.1:20003;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -70,9 +70,9 @@ server {
         proxy_ignore_client_abort off;
     }
 
-    # ─── Xray VLESS XHTTP (via Alyan Real-Time Socket Bridge) ─────────────────
+    # ─── Xray VLESS XHTTP ────────────────────────────────────────────────────
     location /alyan-xhttp {
-        proxy_pass http://127.0.0.1:8885;
+        proxy_pass http://127.0.0.1:20004;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $client_real_ip;
