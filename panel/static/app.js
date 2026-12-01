@@ -552,6 +552,7 @@
       if (b.days) u.expiry = daysFromNow(+b.days);
       if (b.gb_limit !== undefined) u.gb_limit = +b.gb_limit;
       if (b.ip_limit !== undefined) u.ip_limit = +b.ip_limit;
+      if (b.reset_quota) u.used_bytes = 0;
       if (b.password) u.password = b.password;
       if (b.status) {
         u.status = b.status;
@@ -633,6 +634,86 @@
       dec.onclick = () => { inp.value = Math.max(+(inp.min || 0), (+inp.value || 0) - step); };
       inc.onclick = () => { inp.value = (+inp.value || 0) + step; };
     });
+  }
+  function dataResetBoxHtml(existing) {
+    if (!existing) return '';
+    const limTxt = existing.gb_limit > 0 ? `${existing.gb_limit} GB` : 'Unlimited';
+    return `
+      <div class="data-reset-box">
+        <div class="dr-meta">
+          <small>Current Data Usage</small>
+          <b>${fmtBytes(existing.used_bytes || 0)} / ${limTxt}</b>
+        </div>
+        <button type="button" class="btn btn-danger sm" id="btnResetData">${ic('refresh')}<span>Reset Data</span></button>
+      </div>`;
+  }
+  function openNewDataLimitSheet({ existing, patchUrl, onDone }) {
+    const curLim = Number(existing.gb_limit || 0);
+    const keepLbl = curLim > 0 ? `${curLim} GB` : 'Unlimited';
+    const presets = [0, 10, 25, 50, 100, 200];
+    openSheet('Set New Data Limit', `${existing.username.toUpperCase()} · DATA RESET TO 0`, `
+      <form class="stack" id="newLimitForm" autocomplete="off">
+        <div class="reset-banner">${ic('check')}<span>Used data for <b>${esc(existing.username)}</b> has been reset to <b>0 B</b>. Enter a new data limit below.</span></div>
+        <label class="field">
+          <span>New Data Limit (GB · 0 = Unlimited)</span>
+          <div class="stepper"><button type="button">−</button><input name="gb_limit" id="newGbInput" type="number" min="0" step="any" value="${curLim}" data-step="10" required /><button type="button">+</button></div>
+        </label>
+        <div class="chip-row">
+          ${presets.map(v => `<button type="button" class="chip-btn ${v === curLim ? 'on' : ''}" data-gb="${v}">${v === 0 ? 'Unlimited (0)' : v + ' GB'}</button>`).join('')}
+        </div>
+        <div class="foot">
+          <button type="button" class="btn" id="nlKeep">Keep (${keepLbl})</button>
+          <button type="submit" class="btn btn-flame" id="nlApply">Apply New Limit</button>
+        </div>
+      </form>`);
+    const sh = $('#sheet');
+    bindSteppers(sh);
+    const inp = $('#newGbInput', sh);
+    const syncChips = () => {
+      const val = Number(inp.value);
+      $$('.chip-btn', sh).forEach(c => c.classList.toggle('on', Number(c.dataset.gb) === val));
+    };
+    inp.oninput = syncChips;
+    $$('.chip-btn', sh).forEach(c => {
+      c.onclick = () => { inp.value = c.dataset.gb; syncChips(); inp.focus(); };
+    });
+    setTimeout(() => { inp.focus(); inp.select(); }, 30);
+    $('#nlKeep', sh).onclick = closeSheet;
+    $('#newLimitForm', sh).onsubmit = async (e) => {
+      e.preventDefault();
+      const applyBtn = $('#nlApply', sh);
+      const newGb = Math.max(0, Number(inp.value || 0));
+      applyBtn.disabled = true;
+      applyBtn.textContent = 'Applying...';
+      try {
+        await api(patchUrl, { method: 'PATCH', body: { gb_limit: newGb } });
+        toast(`Data limit updated to ${newGb > 0 ? newGb + ' GB' : 'Unlimited'} for ${existing.username}`);
+        closeSheet();
+        if (onDone) onDone();
+      } catch (err) {
+        toast(err.message, 'err');
+        applyBtn.disabled = false;
+        applyBtn.textContent = 'Apply New Limit';
+      }
+    };
+  }
+  function bindDataResetFlow({ root, existing, patchUrl, onDone }) {
+    const btn = $('#btnResetData', root);
+    if (!btn || !existing) return;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      btn.innerHTML = `${ic('refresh')}<span>Resetting...</span>`;
+      try {
+        await api(patchUrl, { method: 'PATCH', body: { reset_quota: true } });
+        toast(`Data usage reset to 0 B for ${existing.username}`);
+        if (onDone) onDone();
+        openNewDataLimitSheet({ existing, patchUrl, onDone });
+      } catch (err) {
+        toast(err.message, 'err');
+        btn.disabled = false;
+        btn.innerHTML = `${ic('refresh')}<span>Reset Data</span>`;
+      }
+    };
   }
   function sparkPath(arr, w = 360, h = 110, maxOverride = 0) {
     if (!arr || !arr.length) return { line: '', area: '' };
@@ -1074,15 +1155,24 @@
         <label class="field"><span>${existing ? 'New Password (blank = keep)' : 'Password'}</span><input name="password" ${existing ? '' : 'required'} placeholder="Enter password" autocomplete="new-password" /></label>
         <div class="row3">
           <label class="field"><span>Days</span><div class="stepper"><button type="button">−</button><input name="days" type="number" min="1" value="${existing ? Math.max(1, daysLeft(existing.expiry)) : 30}" data-step="5"/><button type="button">+</button></div></label>
-          <label class="field"><span>GB (0=∞)</span><div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" value="${existing ? existing.gb_limit : 0}" data-step="10"/><button type="button">+</button></div></label>
+          <label class="field"><span>GB (0=∞)</span><div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" step="any" value="${existing ? existing.gb_limit : 0}" data-step="10"/><button type="button">+</button></div></label>
           <label class="field"><span>User Limit (0=∞)</span><div class="stepper"><button type="button">−</button><input name="ip_limit" type="number" min="0" value="${existing ? existing.ip_limit : 2}" data-step="1"/><button type="button">+</button></div></label>
         </div>
+        ${dataResetBoxHtml(existing)}
         <div class="foot">
           <button type="button" class="btn" id="sshCancel">Cancel</button>
           <button type="submit" class="btn btn-flame">${existing ? 'Save Changes' : 'Create SSH Account'}</button>
         </div>
       </form>`);
     bindSteppers($('#sheet'));
+    if (existing) {
+      bindDataResetFlow({
+        root: $('#sheet'),
+        existing,
+        patchUrl: `/ssh/${encodeURIComponent(existing.username)}`,
+        onDone: renderTunnels
+      });
+    }
     $('#sshCancel').onclick = closeSheet;
     $('#sshForm').onsubmit = async (e) => {
       e.preventDefault();
@@ -1351,15 +1441,24 @@
         ${existing ? `<label class="field"><span>UUID / Trojan Key</span><input name="new_uuid" required class="mono" value="${esc(existing.uuid)}"/></label>` : ''}
         <div class="row3">
           <label class="field"><span>Days</span><div class="stepper"><button type="button">−</button><input name="days" type="number" min="1" value="${existing ? Math.max(1, daysLeft(existing.expiry)) : 30}" data-step="5"/><button type="button">+</button></div></label>
-          <label class="field"><span>GB (0=∞)</span><div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" value="${existing ? existing.gb_limit : 0}" data-step="10"/><button type="button">+</button></div></label>
+          <label class="field"><span>GB (0=∞)</span><div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" step="any" value="${existing ? existing.gb_limit : 0}" data-step="10"/><button type="button">+</button></div></label>
           <label class="field"><span>User Limit (0=∞)</span><div class="stepper"><button type="button">−</button><input name="ip_limit" type="number" min="0" value="${existing ? existing.ip_limit : 2}" data-step="1"/><button type="button">+</button></div></label>
         </div>
+        ${dataResetBoxHtml(existing)}
         <div class="foot">
           <button type="button" class="btn" id="xCancel">Cancel</button>
           <button type="submit" class="btn btn-flame">${existing ? 'Save Changes' : 'Create Client'}</button>
         </div>
       </form>`);
     bindSteppers($('#sheet'));
+    if (existing) {
+      bindDataResetFlow({
+        root: $('#sheet'),
+        existing,
+        patchUrl: `/xray/${encodeURIComponent(existing.uuid)}`,
+        onDone: renderXray
+      });
+    }
     $('#xCancel').onclick = closeSheet;
     $('#xrayForm').onsubmit = async (e) => {
       e.preventDefault();
