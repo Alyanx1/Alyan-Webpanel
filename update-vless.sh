@@ -133,12 +133,13 @@ frontend fe_http_80
     acl is_raw_ssh    payload(0,4) -m bin 5353482d
     acl is_acme       req.payload(0,0) -m sub /.well-known/acme-challenge/
     acl is_xray       req.payload(0,0) -m sub -i /alyan-vless /alyan-vmess /alyan-trojan /alyan-xhttp alyan-vless-grpc
+    acl is_sub        req.payload(0,24) -m beg "GET /sub/" "HEAD /sub/"
     acl is_http_80    payload(0,8) -m beg GET POST HEAD PUT OPTIONS CONNECT PATCH
 
-    tcp-request content accept if is_raw_ssh or is_acme or is_xray or is_http_80
+    tcp-request content accept if is_raw_ssh or is_acme or is_xray or is_sub or is_http_80
 
     use_backend be_dropbear  if is_raw_ssh
-    use_backend be_nginx_ws  if is_acme or is_xray
+    use_backend be_nginx_ws  if is_acme or is_xray or is_sub
     default_backend be_alyan_wsd
 
 # ─── PUBLIC PORT 443 EDGE: Raw SSH vs TLS Multiplexer ────────────────────────
@@ -167,12 +168,13 @@ frontend fe_tls_terminator
 
     acl is_ssh_ssl    payload(0,4) -m bin 5353482d
     acl is_xray       req.payload(0,0) -m sub -i /alyan-vless /alyan-vmess /alyan-trojan /alyan-xhttp alyan-vless-grpc
+    acl is_sub        req.payload(0,24) -m beg "GET /sub/" "HEAD /sub/"
     acl is_http_req   payload(0,8) -m beg GET POST HEAD PUT OPTIONS CONNECT PATCH
 
-    tcp-request content accept if is_ssh_ssl or is_xray or is_http_req
+    tcp-request content accept if is_ssh_ssl or is_xray or is_sub or is_http_req
 
     use_backend be_dropbear        if is_ssh_ssl
-    use_backend be_nginx_ws        if is_xray
+    use_backend be_nginx_ws        if is_xray or is_sub
     default_backend be_alyan_wsd
 
 # ─── BACKENDS ────────────────────────────────────────────────────────────────
@@ -212,6 +214,17 @@ server {
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/alyan-acme;
         default_type "text/plain";
+    }
+
+    # ─── Public Port-Less Client Subscription Portal (/sub/<token>) ──────────
+    location ^~ /sub/ {
+        proxy_pass http://127.0.0.1:7700;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $client_real_ip;
+        proxy_set_header X-Forwarded-For $client_real_ip;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 30s;
     }
 
     # ─── Xray VLESS WebSocket ────────────────────────────────────────────────
@@ -309,10 +322,10 @@ if db_p.exists():
     except Exception:
         pass
 
+Path("/etc/nginx/conf.d/alyan-xray.conf").unlink(missing_ok=True)
 for tpl_p, out_p in (
     (Path("/opt/alyan/templates/haproxy.cfg.tpl"), Path("/etc/haproxy/haproxy.cfg")),
     (Path("/opt/alyan/templates/nginx-router.conf.tpl"), Path("/etc/nginx/conf.d/alyan-router.conf")),
-    (Path("/opt/alyan/templates/nginx-router.conf.tpl"), Path("/etc/nginx/conf.d/alyan-xray.conf")),
 ):
     if tpl_p.exists():
         out_p.parent.mkdir(parents=True, exist_ok=True)

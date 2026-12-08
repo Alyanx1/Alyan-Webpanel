@@ -22,6 +22,17 @@ server {
         default_type "text/plain";
     }
 
+    # ─── Public Port-Less Client Subscription Portal (/sub/<token>) ──────────
+    location ^~ /sub/ {
+        proxy_pass http://127.0.0.1:7700;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $client_real_ip;
+        proxy_set_header X-Forwarded-For $client_real_ip;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 30s;
+    }
+
     # ─── Xray VLESS WebSocket ────────────────────────────────────────────────
     location /alyan-vless {
         proxy_pass http://127.0.0.1:20001;

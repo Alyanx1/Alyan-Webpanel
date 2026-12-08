@@ -358,10 +358,16 @@
     return `<svg viewBox="0 0 ${N + 4} ${N + 4}" shape-rendering="crispEdges"><rect width="${N + 4}" height="${N + 4}" fill="#fff"/><path d="${paths}" fill="#0c0b10"/></svg>`;
   }
 
+  function buildSubUrl(u, cfg) {
+    if (!u || !u.sub_token) return '';
+    const d = (cfg && cfg.domain) || location.hostname;
+    return `https://${d}/sub/${u.sub_token}`;
+  }
   function buildSshPayload(domain) {
     return `GET /alyan HTTP/1.1[crlf]Host: ${domain}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
   }
   function buildSshShareText(u, cfg) {
+    const subUrl = buildSubUrl(u, cfg);
     return [
       '━━━━━━━━━━━━━━━━━━━━━━━━━━━━',
       ' 🔥 ALYAN WEBPANEL — SSH ACCOUNT',
@@ -373,6 +379,7 @@
       `📅 Expiry     : ${u.expiry} (${daysLeft(u.expiry)}d)`,
       `📊 Data Limit : ${u.gb_limit > 0 ? u.gb_limit + ' GB' : 'Unlimited'}`,
       `📱 IP Limit   : ${u.ip_limit > 0 ? u.ip_limit : 'Unlimited'}`,
+      ...(subUrl ? [`🔗 Sub Page   : ${subUrl}`] : []),
       '────────── PORTS ───────────',
       '🖥️ SSH Direct : 22, 109, 143',
       '🔒 SSH SSL    : 443',
@@ -1074,6 +1081,7 @@
           </div>
           <div class="acc-act">
             <button class="btn sm btn-flame" data-ticket="${esc(u.username)}"><span>Info</span></button>
+            ${u.sub_token ? `<button class="btn sm" title="Copy SSH Subscription Link" data-sub="${esc(u.username)}">${ic('globe')}<span>Sub</span></button>` : ''}
             <button class="btn sm ${isDis ? 'btn-toggle-on' : 'btn-toggle-off'}" title="${isDis ? 'Enable account' : 'Disable account'}" data-toggle="${esc(u.username)}" data-dis="${isDis ? '1' : '0'}">${ic(isDis ? 'check' : 'power')}<span>${isDis ? 'Enable' : 'Disable'}</span></button>
             <button class="icon-btn sm" title="Edit limits" data-edit="${esc(u.username)}">${ic('edit')}</button>
             <button class="icon-btn sm danger" title="Delete" data-del="${esc(u.username)}">${ic('trash')}</button>
@@ -1083,6 +1091,7 @@
 
       if (!isViewer) {
         $$('[data-ticket]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.username === b.dataset.ticket); if (u) showSshTicket(u); }; });
+        $$('[data-sub]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.username === b.dataset.sub); if (u) copyText(buildSubUrl(u, STATE.cfg), 'SSH Subscription link copied'); }; });
         $$('[data-toggle]', host).forEach(b => {
           b.onclick = async () => {
             const nextStatus = b.dataset.dis === '1' ? 'active' : 'disabled';
@@ -1129,6 +1138,7 @@
   function showSshTicket(u) {
     const payload = buildSshPayload(STATE.cfg.domain);
     const fullTxt = buildSshShareText(u, STATE.cfg);
+    const subUrl = buildSubUrl(u, STATE.cfg);
     openSheet(`SSH Account: ${u.username}`, 'ACCOUNT INFO', `
       <div class="ticket">
         <div class="ticket-h"><b>${esc(u.username)}</b><span>SSH · WS · SSL</span></div>
@@ -1138,6 +1148,14 @@
           <div class="tk-row"><span>Host / SNI</span><b>${esc(STATE.cfg.domain)}</b><button class="icon-btn sm" data-cp="${esc(STATE.cfg.domain)}">${ic('copy')}</button></div>
           <div class="tk-row"><span>Expiry</span><b>${esc(u.expiry)} (${daysLeft(u.expiry)}d)</b><span></span></div>
           <div class="tk-row"><span>Limits</span><b>${u.gb_limit > 0 ? u.gb_limit + ' GB' : 'Unlimited'} · ${u.ip_limit > 0 ? u.ip_limit + ' Users' : 'Unlimited Users'}</b><span></span></div>
+          ${subUrl ? `
+          <div class="tk-sec"></div>
+          <div class="tk-label">CLIENT SUBSCRIPTION / STATUS LINK</div>
+          <div class="link-row">
+            <div style="min-width:0"><b>SSH Status Portal</b><code>${esc(subUrl)}</code></div>
+            <a class="icon-btn sm" title="Open Status Page" href="${esc(subUrl)}" target="_blank" rel="noopener">${ic('globe')}</a>
+            <button class="icon-btn sm" title="Copy Sub Link" data-cp="${esc(subUrl)}">${ic('copy')}</button>
+          </div>` : ''}
           <div class="tk-sec"></div>
           <div class="tk-label">PORTS &amp; ROUTING</div>
           <div class="tk-row"><span>SSH Direct</span><b>22, 109, 143</b><span></span></div>
@@ -1348,6 +1366,7 @@
           </div>
           <div class="acc-act">
             <button class="btn sm btn-flame" data-xlinks="${esc(u.uuid)}">${ic('qr')}<span>Links &amp; QR</span></button>
+            ${u.sub_token ? `<button class="btn sm" title="Copy ${esc(u.proto.toUpperCase())} Subscription Link" data-xsub="${esc(u.uuid)}">${ic('globe')}<span>Sub</span></button>` : ''}
             <button class="btn sm ${isDis ? 'btn-toggle-on' : 'btn-toggle-off'}" title="${isDis ? 'Enable client' : 'Disable client'}" data-xtoggle="${esc(u.uuid)}" data-dis="${isDis ? '1' : '0'}">${ic(isDis ? 'check' : 'power')}<span>${isDis ? 'Enable' : 'Disable'}</span></button>
             <button class="icon-btn sm" title="Edit client" data-xedit="${esc(u.uuid)}">${ic('edit')}</button>
             <button class="icon-btn sm danger" title="Delete" data-xdel="${esc(u.uuid)}">${ic('trash')}</button>
@@ -1358,6 +1377,7 @@
       if (!isViewer) {
         $$('[data-cpuuid]', host).forEach(el => { el.onclick = () => copyText(el.dataset.cpuuid, 'UUID copied'); });
         $$('[data-xlinks]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.uuid === b.dataset.xlinks); if (u) showXrayLinks(u); }; });
+        $$('[data-xsub]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.uuid === b.dataset.xsub); if (u) copyText(buildSubUrl(u, STATE.cfg), `${u.proto.toUpperCase()} Subscription link copied`); }; });
         $$('[data-xtoggle]', host).forEach(b => {
           b.onclick = async () => {
             const nextStatus = b.dataset.dis === '1' ? 'active' : 'disabled';
@@ -1417,10 +1437,17 @@
 
   function showXrayLinks(u) {
     const links = buildXrayLinks(u, STATE.cfg);
+    const subUrl = buildSubUrl(u, STATE.cfg);
     openSheet(`${u.username} · ${u.proto.toUpperCase()}`, 'XRAY URIS & QR', `
       <div class="stack">
-        <div class="qr-box" id="qrTarget">${renderQrSvg(links[0].uri)}</div>
-        <div class="tiny dim center" id="qrCaption">${esc(links[0].name)}</div>
+        <div class="qr-box" id="qrTarget">${renderQrSvg(subUrl || links[0].uri)}</div>
+        <div class="tiny dim center" id="qrCaption">${esc(subUrl ? `${u.proto.toUpperCase()} Subscription Link` : links[0].name)}</div>
+        ${subUrl ? `
+        <div class="link-row" style="border-color:rgba(255,106,0,.38);background:rgba(255,90,0,.07)">
+          <div style="min-width:0"><b>${esc(u.proto.toUpperCase())} Subscription / Status Link</b><code>${esc(subUrl)}</code></div>
+          <a class="icon-btn sm" title="Open Subscription Page" href="${esc(subUrl)}" target="_blank" rel="noopener">${ic('globe')}</a>
+          <button class="icon-btn sm" title="Copy Subscription URL" data-cpuri="${esc(subUrl)}">${ic('copy')}</button>
+        </div>` : ''}
         ${links.map((l, idx) => `
           <div class="link-row">
             <div style="min-width:0"><b>${esc(l.name)}</b><code>${esc(l.uri)}</code></div>
@@ -1432,7 +1459,7 @@
     $$('[data-qri]', $('#sheet')).forEach(b => {
       b.onclick = () => { const l = links[+b.dataset.qri]; $('#qrTarget').innerHTML = renderQrSvg(l.uri); $('#qrCaption').textContent = l.name; };
     });
-    $$('[data-cpuri]', $('#sheet')).forEach(b => { b.onclick = () => copyText(b.dataset.cpuri, 'Config URI copied'); });
+    $$('[data-cpuri]', $('#sheet')).forEach(b => { b.onclick = () => copyText(b.dataset.cpuri, 'Link copied'); });
     $('#cpAllXray').onclick = () => copyText(links.map(l => l.uri).join('\n'), 'All Xray links copied');
   }
 

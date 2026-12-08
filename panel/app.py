@@ -5,9 +5,11 @@ Runs as unprivileged user `alyan` on 127.0.0.1:7700 behind Nginx TLS.
 Executes privileged OS/tunneling mutations exclusively via `sudo -n /usr/local/bin/alyan-ctl`.
 """
 import asyncio
+import base64
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 from pathlib import Path
@@ -35,6 +37,10 @@ FAIL_WINDOW = 300.0
 # Lightweight read coalescing cache (DB list cached briefly; live telemetry always read fresh from /run/alyan-live.json)
 READ_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 READ_CACHE_TTL = 0.8
+SUB_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+SUB_CACHE_TTL = 2.0
+SUB_MISS_FAILURES: dict[str, list[float]] = {}
+SUB_TOKEN_RE = re.compile(r"^[A-Za-z0-9]{8,40}$")
 
 
 def load_or_create_secret() -> bytes:
@@ -253,6 +259,7 @@ async def cached_ctl_read(cache_key: str, subcmd: list[str], actor: str, ip: str
 
 def invalidate_read_cache():
     READ_CACHE.clear()
+    SUB_CACHE.clear()
 
 
 def read_live_snap() -> dict[str, Any]:
@@ -456,6 +463,87 @@ async def api_admins_delete(username: str, request: Request, sess: dict = Depend
 @app.get("/api/audit")
 async def api_audit(request: Request, sess: dict = Depends(require_session)):
     return await cached_ctl_read(f"aud:{sess['username']}", ["audit-list"], sess["username"], client_ip(request))
+
+
+# ─── Public Port-Less Client Subscription & Self-Check Routes (/sub/<token>) ─
+async def fetch_sub_data(token: str, ip: str) -> dict[str, Any]:
+    now_wall = time.time()
+    recent_misses = [t for t in SUB_MISS_FAILURES.get(ip, []) if (now_wall - t) < 60.0]
+    if recent_misses:
+        SUB_MISS_FAILURES[ip] = recent_misses
+    else:
+        SUB_MISS_FAILURES.pop(ip, None)
+    if len(recent_misses) >= 30:
+        raise HTTPException(status_code=429, detail="Too many invalid requests — try again shortly")
+
+    tok = (token or "").strip()
+    if not SUB_TOKEN_RE.match(tok):
+        SUB_MISS_FAILURES.setdefault(ip, []).append(now_wall)
+        raise HTTPException(status_code=404, detail="Subscription link not found")
+
+    now_mono = time.monotonic()
+    hit = SUB_CACHE.get(tok)
+    if hit and (now_mono - hit[0]) < SUB_CACHE_TTL:
+        raw = dict(hit[1])
+    else:
+        try:
+            raw = await run_ctl(["sub-lookup", "--token", tok], actor="system", ip=ip)
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                SUB_MISS_FAILURES.setdefault(ip, []).append(now_wall)
+            raise
+        SUB_CACHE[tok] = (time.monotonic(), raw)
+        raw = dict(raw)
+
+    live_key = raw.pop("live_key", "")
+    if raw.get("active") and live_key:
+        snap = read_live_snap()
+        skey = "xray_live" if raw.get("kind") == "xray" else "ssh_live"
+        lrow = snap.get(skey, {}).get(live_key)
+        if isinstance(lrow, dict):
+            raw["online"] = int(lrow.get("online", 0))
+    else:
+        raw["online"] = 0
+    return raw
+
+
+@app.get("/sub/{token}/status")
+async def sub_status_json(token: str, request: Request):
+    data = await fetch_sub_data(token, client_ip(request))
+    return JSONResponse(data, headers=NO_CACHE_HEADERS)
+
+
+@app.get("/sub/{token}")
+async def sub_portal_or_feed(token: str, request: Request):
+    accept = (request.headers.get("accept") or "").lower()
+    ua = (request.headers.get("user-agent") or "").lower()
+    force_raw = request.query_params.get("raw") == "1"
+    is_proxy_app = any(
+        k in ua
+        for k in ("v2ray", "xray", "hiddify", "clash", "sing-box", "streisand", "shadowrocket", "nekobox", "v2box", "karing")
+    )
+    wants_html = ("text/html" in accept) and (not force_raw) and (not is_proxy_app)
+
+    if wants_html:
+        return FileResponse(STATIC_DIR / "sub.html", headers=NO_CACHE_HEADERS)
+
+    data = await fetch_sub_data(token, client_ip(request))
+    if data.get("kind") == "xray":
+        if not data.get("active"):
+            return Response(content="Account disabled or expired\n", status_code=403, media_type="text/plain; charset=utf-8", headers=NO_CACHE_HEADERS)
+        uris = "\n".join(item["uri"] for item in data.get("links", []) if item.get("uri"))
+        b64_body = base64.b64encode(uris.encode("utf-8")).decode("ascii")
+        total_b = int(float(data.get("gb_limit") or 0) * 1073741824)
+        used_b = int(data.get("used_bytes") or 0)
+        exp_ts = int(data.get("expire_ts") or 0)
+        hdrs = {
+            **NO_CACHE_HEADERS,
+            "Profile-Title": f"Alyan-{data.get('username', 'Client')}",
+            "Subscription-Userinfo": f"upload=0; download={used_b}; total={total_b}; expire={exp_ts}",
+        }
+        return Response(content=b64_body, media_type="text/plain; charset=utf-8", headers=hdrs)
+
+    return FileResponse(STATIC_DIR / "sub.html", headers=NO_CACHE_HEADERS)
 
 
 # ─── Static UI Shell Routes ──────────────────────────────────────────────────

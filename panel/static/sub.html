@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#050507" />
+  <title>Alyan Network — Subscription Status</title>
+  <style>
+    :root {
+      --bg: #050507;
+      --card: rgba(15, 14, 21, 0.74);
+      --line: rgba(255, 255, 255, 0.085);
+      --text: #f5f2ee;
+      --muted: #9e98a8;
+      --dim: #6e6977;
+      --orange: #ff6a00;
+      --amber: #ffb000;
+      --gold: #ffd36b;
+      --red: #ff2d2d;
+      --f-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      --f-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); font: 14px/1.5 var(--f-sans); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+    button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+    code, pre, .mono { font-family: var(--f-mono); }
+    [hidden] { display: none !important; }
+
+    #emberCanvas { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; }
+    .aurora {
+      position: fixed; inset: 0; z-index: 0; pointer-events: none;
+      background:
+        radial-gradient(860px 420px at 52% 106%, rgba(255, 58, 12, 0.25), transparent 72%),
+        radial-gradient(560px 300px at 10% 5%, rgba(255, 30, 35, 0.12), transparent 70%),
+        radial-gradient(500px 280px at 94% 10%, rgba(255, 140, 0, 0.10), transparent 70%);
+    }
+    .grid-bg {
+      position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: 0.26;
+      background-image:
+        linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+      background-size: 42px 42px;
+    }
+
+    @keyframes flicker {
+      0%, 100% { transform: scale(1) rotate(0deg); }
+      25% { transform: scale(1.05, 0.97) rotate(-1.5deg); }
+      50% { transform: scale(0.97, 1.06) rotate(1.2deg); }
+      75% { transform: scale(1.03, 0.98) rotate(-0.7deg); }
+    }
+    @keyframes pulseRing {
+      0%, 100% { opacity: 0.62; transform: scale(1); }
+      50% { opacity: 1; transform: scale(1.05); }
+    }
+
+    .wrap { position: relative; z-index: 2; max-width: 560px; margin: 0 auto; padding: 22px 16px 34px; display: grid; gap: 16px; }
+    .top-hdr { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 2px 4px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .flame-logo { width: 34px; height: 34px; flex: none; filter: drop-shadow(0 0 10px rgba(255, 75, 0, 0.72)); animation: flicker 2.5s infinite ease-in-out; transform-origin: 50% 90%; }
+    .brand-title { font-size: 14px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; }
+    .flame-txt { background: linear-gradient(90deg, #ff2d2d, #ff6a00 58%, #ffb800); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .brand-sub { font-size: 12px; color: var(--muted); }
+    .live-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.09); color: #dbd6e4; }
+    .dot-amber { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+
+    .card { background: var(--card); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 20px; padding: 18px; }
+    .card-hero { box-shadow: 0 0 0 1px rgba(255, 70, 30, 0.30), 0 18px 50px rgba(0, 0, 0, 0.55); display: grid; gap: 16px; }
+    .card-hero.is-dis { border-color: rgba(255, 55, 55, 0.40); box-shadow: 0 0 0 1px rgba(255, 55, 55, 0.25), 0 18px 50px rgba(0, 0, 0, 0.55); }
+
+    .hero-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .hero-id { display: flex; align-items: center; gap: 14px; min-width: 0; }
+    .hex-wrap { position: relative; width: 56px; height: 56px; display: flex; align-items: center; justify-content: center; flex: none; }
+    .hex-wrap.pulse { animation: pulseRing 2.2s infinite ease-in-out; }
+    .hex-wrap svg { width: 56px; height: 56px; }
+    .hex-let { position: absolute; font-size: 18px; font-weight: 800; }
+    .uname-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .uname { margin: 0; font-size: 19px; font-weight: 800; letter-spacing: 0.02em; }
+    .proto-tag { padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 800; letter-spacing: 0.06em; background: rgba(255, 90, 0, 0.16); color: var(--amber); }
+    .exp-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .exp-sub b { color: #e7e2ef; }
+
+    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 700; letter-spacing: 0.03em; }
+    .badge.on { background: rgba(255, 176, 0, 0.14); border: 1px solid rgba(255, 176, 0, 0.45); color: var(--gold); }
+    .badge.idle { background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.12); color: #afa9b8; }
+    .badge.dis { background: rgba(255, 40, 40, 0.14); border: 1px solid rgba(255, 60, 60, 0.45); color: #ff8585; }
+    .b-dot { width: 8px; height: 8px; border-radius: 50%; }
+
+    .stats-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .st-box { padding: 12px; border-radius: 15px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.07); }
+    .st-lbl { font-size: 12px; color: #8f8999; }
+    .st-val { font-size: 16px; font-weight: 800; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .quota-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; margin-bottom: 7px; }
+    .quota-head span:first-child { font-weight: 700; letter-spacing: 0.08em; color: var(--muted); text-transform: uppercase; }
+    .quota-head b { font-family: var(--f-mono); font-size: 12.5px; }
+    .bar-track { width: 100%; height: 10px; border-radius: 999px; overflow: hidden; background: #09090d; border: 1px solid rgba(255, 255, 255, 0.08); }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.45s ease; background: linear-gradient(90deg, #ff1e1e, #ff5a00 60%, #ffb300); box-shadow: 0 0 12px rgba(255, 90, 0, 0.55); }
+    .bar-fill.dis { background: #ff2d2d; box-shadow: none; }
+
+    .sec-card { display: grid; gap: 12px; }
+    .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .sec-title { font-size: 12px; font-weight: 800; letter-spacing: 0.13em; text-transform: uppercase; color: var(--orange); }
+    .sec-sub { font-size: 12px; color: var(--muted); margin-top: 1px; }
+    .txt-btn { font-size: 12px; font-weight: 700; color: var(--amber); padding: 4px 6px; border-radius: 8px; }
+    .txt-btn:hover { background: rgba(255, 176, 0, 0.10); }
+
+    .btn-flame { background: linear-gradient(135deg, #ff1e1e 0%, #ff5a00 55%, #ffb300 100%); color: #180400; font-weight: 800; font-size: 12px; padding: 7px 13px; border-radius: 10px; white-space: nowrap; }
+    .btn-ghost { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.11); color: #e6e1ee; font-weight: 600; font-size: 12px; padding: 7px 12px; border-radius: 10px; white-space: nowrap; }
+    .btn-warm { background: rgba(255, 90, 0, 0.18); color: var(--gold); font-weight: 700; font-size: 12px; padding: 7px 12px; border-radius: 10px; white-space: nowrap; }
+
+    .sub-url-box { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 13px; background: #08080c; border: 1px solid rgba(255, 255, 255, 0.09); }
+    .sub-url-box code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: #ffcf99; }
+
+    .link-list { display: grid; gap: 8px; }
+    .link-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 13px; background: rgba(255, 255, 255, 0.025); border: 1px solid rgba(255, 255, 255, 0.07); }
+    .link-meta { min-width: 0; flex: 1; }
+    .link-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .link-name { font-size: 12.5px; font-weight: 700; }
+    .link-chip { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: rgba(255, 106, 0, 0.15); color: #ffb84d; }
+    .link-code { display: block; font-size: 12px; color: #787382; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+    .link-acts { display: flex; align-items: center; gap: 6px; flex: none; }
+
+    .cred-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .cred-box { padding: 10px 12px; border-radius: 13px; background: #08080c; border: 1px solid rgba(255, 255, 255, 0.08); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .cred-box.full { grid-column: 1 / -1; }
+    .cred-lbl { font-size: 12px; color: #7e7887; }
+    .cred-val { font-size: 13px; font-weight: 700; font-family: var(--f-mono); overflow-wrap: anywhere; margin-top: 1px; }
+    .payload-pre { margin: 0; padding: 12px; border-radius: 13px; background: #050508; border: 1px solid rgba(255, 255, 255, 0.09); color: #ffcf99; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
+
+    .dis-card { text-align: center; padding: 22px 18px; border-color: rgba(255, 55, 55, 0.38); background: rgba(28, 12, 15, 0.84); display: grid; gap: 8px; }
+    .dis-title { font-size: 15px; font-weight: 800; color: #ff8a8a; }
+    .dis-txt { margin: 0; font-size: 12.5px; color: #c4b9bd; line-height: 1.6; }
+
+    .foot-note { text-align: center; font-size: 12px; color: var(--dim); padding-top: 4px; }
+
+    .qr-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.78); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .qr-card { width: min(320px, 100%); background: #131218; border: 1px solid rgba(255, 80, 30, 0.38); border-radius: 22px; padding: 18px; text-align: center; display: grid; gap: 14px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85); }
+    .qr-svg-wrap { width: 196px; height: 196px; margin: 0 auto; padding: 12px; background: #fff; border-radius: 16px; display: flex; align-items: center; justify-content: center; }
+    .qr-svg-wrap svg { width: 100%; height: 100%; }
+
+    .toast { position: fixed; top: 16px; right: 16px; z-index: 50; padding: 10px 15px; border-radius: 12px; background: rgba(22, 19, 28, 0.96); border: 1px solid rgba(255, 176, 0, 0.45); color: #ffe29a; font-size: 12.5px; font-weight: 700; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6); }
+
+    @media (max-width: 480px) {
+      .cred-grid { grid-template-columns: 1fr; }
+      .st-val { font-size: 14.5px; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="emberCanvas" aria-hidden="true"></canvas>
+  <div class="aurora" aria-hidden="true"></div>
+  <div class="grid-bg" aria-hidden="true"></div>
+
+  <main class="wrap">
+    <header class="top-hdr">
+      <div class="brand">
+        <svg viewBox="0 0 64 64" class="flame-logo" aria-hidden="true"><use href="#alyanFlame"></use></svg>
+        <div>
+          <div class="brand-title"><span class="flame-txt">ALYAN</span> NETWORK</div>
+          <div class="brand-sub" id="locLabel">Wire-Speed BBR Tunnel</div>
+        </div>
+      </div>
+      <div class="live-pill">
+        <span class="dot-amber"></span>
+        <span>Live Sync</span>
+      </div>
+    </header>
+
+    <div id="portalRoot" style="display:grid;gap:16px">
+      <div class="card" style="text-align:center;padding:34px 18px;color:#9e98a8">Loading subscription status…</div>
+    </div>
+
+    <footer class="foot-note">Secured by Alyan Flame Engine · Auto-Synced Subscription Portal</footer>
+  </main>
+
+  <div id="qrModal" class="qr-backdrop" hidden>
+    <div class="qr-card">
+      <div class="sec-head">
+        <span class="sec-title">SCAN QR CONFIG</span>
+        <button type="button" id="qrClose" class="btn-ghost" style="padding:4px 9px">✕</button>
+      </div>
+      <div id="qrBox" class="qr-svg-wrap"></div>
+      <div id="qrLabel" style="font-size:12.5px;color:#dbd6e4;font-weight:600"></div>
+      <button type="button" id="qrCopyBtn" class="btn-flame" style="width:100%;padding:10px">Copy Link</button>
+    </div>
+  </div>
+
+  <div id="toastBox" class="toast" hidden></div>
+
+  <svg width="0" height="0" style="position:absolute">
+    <defs>
+      <linearGradient id="gFlame" x1="0" y1="1" x2="0" y2="0">
+        <stop offset="0" stop-color="#ff1e1e" />
+        <stop offset="0.55" stop-color="#ff5a00" />
+        <stop offset="1" stop-color="#ffc400" />
+      </linearGradient>
+      <linearGradient id="gFlameInner" x1="0" y1="1" x2="0" y2="0">
+        <stop offset="0" stop-color="#ffb000" />
+        <stop offset="1" stop-color="#fff3c4" />
+      </linearGradient>
+      <symbol id="alyanFlame" viewBox="0 0 64 64">
+        <path fill="url(#gFlame)" d="M33 3c2.4 9.6-6.8 14.2-6.8 22.2 0 3.4 2.3 5.8 5.4 5.8 4.6 0 6.9-4.6 5.1-10.3C44.2 25.3 50 33 50 41.4 50 52.2 42 60 32 60S14 52.2 14 41.4C14 27.6 28.4 20.4 33 3z" />
+        <path fill="url(#gFlameInner)" d="M32.4 34c1 4.4-3.2 6.4-3.2 10 0 1.6 1 2.6 2.4 2.6 2 0 3.2-2 2.4-4.6 3 2 4.6 5 4.6 8C38.6 54.4 35.8 57 32 57s-6.6-2.6-6.6-7c0-6.2 5-9.6 7-16z" />
+      </symbol>
+    </defs>
+  </svg>
+
+  <script>
+    (() => {
+      const parts = location.pathname.replace(/\/+$/, '').split('/');
+      const token = parts[parts.length - 1] || '';
+      let state = null;
+      let showPw = false;
+      let activeQrUri = '';
+      let lastSig = '';
+
+      const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+      const fmtBytes = (b) => {
+        const n = Math.max(0, Number(b || 0));
+        if (n < 1024) return n + ' B';
+        if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+        if (n < 1073741824) return (n / 1048576).toFixed(2) + ' MB';
+        return (n / 1073741824).toFixed(2) + ' GB';
+      };
+
+      function showToast(msg) {
+        const t = document.getElementById('toastBox');
+        t.textContent = '✓ ' + msg;
+        t.hidden = false;
+        clearTimeout(t._tm);
+        t._tm = setTimeout(() => { t.hidden = true; }, 2200);
+      }
+
+      async function copyText(txt, label) {
+        try {
+          await navigator.clipboard.writeText(txt);
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = txt;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        showToast(label || 'Copied to clipboard');
+      }
+
+      function renderQrSvg(text) {
+        const N = 29;
+        const m = Array.from({ length: N }, () => Array(N).fill(null));
+        const finder = (r0, c0) => {
+          for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+            const rr = r0 + r, cc = c0 + c;
+            if (rr < 0 || cc < 0 || rr >= N || cc >= N) continue;
+            const on = (r >= 0 && r <= 6 && c >= 0 && c <= 6) && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
+            m[rr][cc] = on ? 1 : 0;
+          }
+        };
+        finder(0, 0); finder(0, N - 7); finder(N - 7, 0);
+        for (let r = -2; r <= 2; r++) for (let c = -2; c <= 2; c++) m[N - 7 + r][N - 7 + c] = (Math.abs(r) === 2 || Math.abs(c) === 2 || (r === 0 && c === 0)) ? 1 : 0;
+        for (let i = 8; i < N - 8; i++) { m[6][i] = (i % 2 === 0) ? 1 : 0; m[i][6] = (i % 2 === 0) ? 1 : 0; }
+        let h = 2166136261 >>> 0;
+        for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+        let s = h || 1337, k = 0;
+        for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (m[r][c] === null) {
+          s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+          m[r][c] = ((s >>> 0) ^ ((text.charCodeAt(k % text.length) || 65) >> (k % 7))) & 1; k++;
+        }
+        let paths = '';
+        for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (m[r][c]) paths += `M${c + 2},${r + 2}h1v1h-1z`;
+        return `<svg viewBox="0 0 ${N + 4} ${N + 4}" shape-rendering="crispEdges"><rect width="${N + 4}" height="${N + 4}" fill="#ffffff"/><path d="${paths}" fill="#0c0b10"/></svg>`;
+      }
+
+      function openQr(label, uri) {
+        activeQrUri = uri;
+        document.getElementById('qrLabel').textContent = label;
+        document.getElementById('qrBox').innerHTML = renderQrSvg(uri);
+        document.getElementById('qrModal').hidden = false;
+      }
+
+      function hexAvatarHtml(letter, isLit, isDis) {
+        const stroke = isDis ? 'rgba(255,55,55,0.55)' : isLit ? '#ff6a00' : 'rgba(255,255,255,0.16)';
+        const bg = isDis ? 'rgba(255,40,40,0.10)' : isLit ? 'rgba(255,90,0,0.14)' : 'rgba(255,255,255,0.04)';
+        const col = isDis ? '#ff8080' : isLit ? '#ffd36b' : '#a8a2b0';
+        return `
+          <div class="hex-wrap ${isLit && !isDis ? 'pulse' : ''}">
+            <svg viewBox="0 0 60 60"><polygon points="30,3 54,17 54,43 30,57 6,43 6,17" fill="${bg}" stroke="${stroke}" stroke-width="2.2"/></svg>
+            <span class="hex-let" style="color:${col}">${esc(letter)}</span>
+          </div>`;
+      }
+
+      function paint(force = false) {
+        if (!state) return;
+        const d = state;
+        const sig = JSON.stringify([d.active, d.online, d.used_bytes, d.gb_limit, d.expiry, d.days_left, d.reason, showPw, (d.links || []).length]);
+        if (!force && sig === lastSig) return;
+        lastSig = sig;
+
+        document.title = `${d.username} (${d.proto}) — Alyan Subscription`;
+        if (d.location) {
+          document.getElementById('locLabel').textContent = `${d.location} · Wire-Speed BBR`;
+        }
+
+        const isAct = Boolean(d.active);
+        const online = isAct ? Number(d.online || 0) : 0;
+        const isOnline = isAct && online > 0;
+        const limBytes = Number(d.gb_limit || 0) * 1073741824;
+        const usedBytes = Number(d.used_bytes || 0);
+        const pct = limBytes > 0 ? Math.min(100, (usedBytes / limBytes) * 100) : (usedBytes > 0 ? 18 : 0);
+        const remTxt = limBytes > 0 ? fmtBytes(Math.max(0, limBytes - usedBytes)) : 'Unlimited';
+        const quotaRight = limBytes > 0
+          ? `${fmtBytes(usedBytes)} / ${d.gb_limit} GB (${pct.toFixed(0)}%)`
+          : `${fmtBytes(usedBytes)} / ∞`;
+
+        const cleanSubUrl = d.sub_url || `https://${d.domain}/sub/${token}`;
+
+        const badgeHtml = !isAct
+          ? `<span class="badge dis"><span class="b-dot" style="background:#ff2d2d"></span>DISABLED</span>`
+          : isOnline
+            ? `<span class="badge on"><span class="b-dot" style="background:#ffb000;box-shadow:0 0 8px #ffb000"></span>${online} ONLINE</span>`
+            : `<span class="badge idle">ACTIVE · OFFLINE</span>`;
+
+        let lowerHtml = '';
+        if (!isAct) {
+          lowerHtml = `
+            <section class="card dis-card">
+              <div class="dis-title">${esc(d.proto)} Account Disabled / Expired</div>
+              <p class="dis-txt">
+                This <b>${esc(d.proto)}</b> account (<b>${esc(d.username)}</b>) is currently inactive${d.reason ? ` (<b>${esc(d.reason)}</b>)` : ''}.
+                Contact your administrator to renew or reset quota — once renewed, this same link will automatically activate again.
+              </p>
+            </section>`;
+        } else if (d.kind === 'xray') {
+          const links = d.links || [];
+          lowerHtml = `
+            <section class="card sec-card">
+              <div class="sec-head">
+                <div>
+                  <div class="sec-title">${esc(d.proto)} SUBSCRIPTION LINK</div>
+                  <div class="sec-sub">Paste in client subscription to load all configs</div>
+                </div>
+                <button type="button" class="btn-ghost" id="btnSubQr">QR Code</button>
+              </div>
+              <div class="sub-url-box">
+                <code>${esc(cleanSubUrl)}</code>
+                <button type="button" class="btn-flame" id="btnCopySub">Copy Sub</button>
+              </div>
+            </section>
+
+            <section class="card sec-card">
+              <div class="sec-head">
+                <span class="sec-title">${esc(d.proto)} CONFIG LINKS (${links.length})</span>
+                <button type="button" class="txt-btn" id="btnCopyAllLinks">Copy All</button>
+              </div>
+              <div class="link-list">
+                ${links.map((l, idx) => `
+                  <div class="link-item">
+                    <div class="link-meta">
+                      <div class="link-top">
+                        <span class="link-name">${esc(l.name)}</span>
+                        ${l.tag ? `<span class="link-chip">${esc(l.tag)}</span>` : ''}
+                      </div>
+                      <code class="link-code">${esc(l.uri)}</code>
+                    </div>
+                    <div class="link-acts">
+                      <button type="button" class="btn-ghost" data-lqr="${idx}">QR</button>
+                      <button type="button" class="btn-warm" data-lcp="${idx}">Copy</button>
+                    </div>
+                  </div>`).join('')}
+              </div>
+            </section>`;
+        } else {
+          lowerHtml = `
+            <section class="card sec-card">
+              <div class="sec-head">
+                <span class="sec-title">SSH ACCOUNT CREDENTIALS</span>
+                <button type="button" class="txt-btn" id="btnCopyAllSsh">Copy All</button>
+              </div>
+              <div class="cred-grid">
+                <div class="cred-box">
+                  <div><div class="cred-lbl">Host / SNI</div><div class="cred-val">${esc(d.domain)}</div></div>
+                  <button type="button" class="btn-ghost" id="btnCpHost">Copy</button>
+                </div>
+                <div class="cred-box">
+                  <div><div class="cred-lbl">Username</div><div class="cred-val">${esc(d.username)}</div></div>
+                  <button type="button" class="btn-ghost" id="btnCpUser">Copy</button>
+                </div>
+                <div class="cred-box full">
+                  <div>
+                    <div class="cred-lbl">Password</div>
+                    <div class="cred-val">${showPw ? esc(d.password) : '••••••••••••'}</div>
+                  </div>
+                  <div style="display:flex;gap:6px">
+                    <button type="button" class="btn-ghost" id="btnTogPw">${showPw ? 'Hide' : 'Show'}</button>
+                    <button type="button" class="btn-warm" id="btnCpPw">Copy</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="card sec-card">
+              <div class="sec-head">
+                <span class="sec-title">WEBSOCKET PAYLOAD</span>
+                <button type="button" class="btn-flame" id="btnCpPayload">Copy Payload</button>
+              </div>
+              <pre class="payload-pre">${esc(d.payload)}</pre>
+            </section>`;
+        }
+
+        const root = document.getElementById('portalRoot');
+        root.innerHTML = `
+          <section class="card card-hero ${!isAct ? 'is-dis' : ''}">
+            <div class="hero-top">
+              <div class="hero-id">
+                ${hexAvatarHtml((d.username || 'A')[0].toUpperCase(), isOnline, !isAct)}
+                <div>
+                  <div class="uname-row">
+                    <h1 class="uname">${esc(d.username)}</h1>
+                    <span class="proto-tag">${esc(d.proto)}</span>
+                  </div>
+                  <div class="exp-sub">Expiry Date: <b>${esc(d.expiry)}</b></div>
+                </div>
+              </div>
+              ${badgeHtml}
+            </div>
+
+            <div class="stats-3">
+              <div class="st-box">
+                <div class="st-lbl">Remaining</div>
+                <div class="st-val" style="color:${d.days_left > 3 && isAct ? '#f5f2ee' : '#ff7b7b'}">${d.days_left} Days</div>
+              </div>
+              <div class="st-box">
+                <div class="st-lbl">Data Left</div>
+                <div class="st-val" style="color:${!isAct ? '#ff7b7b' : '#ffd36b'}">${esc(remTxt)}</div>
+              </div>
+              <div class="st-box">
+                <div class="st-lbl">Devices</div>
+                <div class="st-val">${online} / ${d.ip_limit > 0 ? d.ip_limit : '∞'}</div>
+              </div>
+            </div>
+
+            <div>
+              <div class="quota-head">
+                <span>DATA QUOTA USAGE</span>
+                <b>${esc(quotaRight)}</b>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill ${!isAct ? 'dis' : ''}" style="width:${pct.toFixed(1)}%"></div>
+              </div>
+            </div>
+          </section>
+          ${lowerHtml}
+        `;
+
+        if (isAct && d.kind === 'xray') {
+          const links = d.links || [];
+          const subQr = document.getElementById('btnSubQr');
+          if (subQr) subQr.onclick = () => openQr(`Subscription QR · ${d.username}`, cleanSubUrl);
+          const cpSub = document.getElementById('btnCopySub');
+          if (cpSub) cpSub.onclick = () => copyText(cleanSubUrl, 'Subscription link copied');
+          const cpAll = document.getElementById('btnCopyAllLinks');
+          if (cpAll) cpAll.onclick = () => copyText(links.map(x => x.uri).join('\n'), `All ${d.proto} links copied`);
+          root.querySelectorAll('[data-lqr]').forEach(b => {
+            b.onclick = () => { const l = links[+b.dataset.lqr]; if (l) openQr(l.name, l.uri); };
+          });
+          root.querySelectorAll('[data-lcp]').forEach(b => {
+            b.onclick = () => { const l = links[+b.dataset.lcp]; if (l) copyText(l.uri, `${l.name} copied`); };
+          });
+        } else if (isAct && d.kind === 'ssh') {
+          const fullTxt = `Host: ${d.domain}\nUsername: ${d.username}\nPassword: ${d.password}\nPayload: ${d.payload}`;
+          document.getElementById('btnCopyAllSsh').onclick = () => copyText(fullTxt, 'Full SSH details copied');
+          document.getElementById('btnCpHost').onclick = () => copyText(d.domain, 'Host copied');
+          document.getElementById('btnCpUser').onclick = () => copyText(d.username, 'Username copied');
+          document.getElementById('btnCpPw').onclick = () => copyText(d.password, 'Password copied');
+          document.getElementById('btnTogPw').onclick = () => { showPw = !showPw; paint(true); };
+          document.getElementById('btnCpPayload').onclick = () => copyText(d.payload, 'Payload copied');
+        }
+      }
+
+      async function loadStatus() {
+        if (!token) return;
+        try {
+          const res = await fetch(`/sub/${encodeURIComponent(token)}/status`, { cache: 'no-store' });
+          if (res.status === 404) {
+            document.getElementById('portalRoot').innerHTML = `
+              <section class="card dis-card">
+                <div class="dis-title">Subscription Link Not Found</div>
+                <p class="dis-txt">This subscription URL is invalid or the account has been removed by the administrator.</p>
+              </section>`;
+            return;
+          }
+          if (!res.ok) return;
+          state = await res.json();
+          paint();
+        } catch {}
+      }
+
+      document.getElementById('qrClose').onclick = () => { document.getElementById('qrModal').hidden = true; };
+      document.getElementById('qrModal').onclick = (e) => { if (e.target.id === 'qrModal') e.currentTarget.hidden = true; };
+      document.getElementById('qrCopyBtn').onclick = () => copyText(activeQrUri, 'Config link copied');
+
+      // 68 Multi-Layered Rising Flame Ember Particles (Retina DPR)
+      (function initSparks() {
+        const cv = document.getElementById('emberCanvas');
+        const ctx = cv.getContext('2d');
+        let w = window.innerWidth || 520, h = window.innerHeight || 760;
+        const resize = () => {
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          w = window.innerWidth || 520;
+          h = window.innerHeight || 760;
+          cv.width = w * dpr;
+          cv.height = h * dpr;
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        };
+        resize();
+        window.addEventListener('resize', resize);
+
+        const mkEmber = (randomY) => {
+          const isGlow = Math.random() < 0.34;
+          return {
+            x: Math.random() * w,
+            y: randomY ? Math.random() * h : h + 8 + Math.random() * 24,
+            r: isGlow ? (1.8 + Math.random() * 2.1) : (0.9 + Math.random() * 1.4),
+            vy: 0.38 + Math.random() * 0.82,
+            swayAmp: 0.18 + Math.random() * 0.45,
+            swaySpd: 0.012 + Math.random() * 0.024,
+            phase: Math.random() * Math.PI * 2,
+            a: isGlow ? (0.42 + Math.random() * 0.38) : (0.28 + Math.random() * 0.44),
+            hue: 10 + Math.random() * 34,
+            glow: isGlow
+          };
+        };
+
+        const pts = Array.from({ length: 68 }, () => mkEmber(true));
+        function step() {
+          ctx.clearRect(0, 0, w, h);
+          for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            p.phase += p.swaySpd;
+            p.y -= p.vy;
+            p.x += Math.sin(p.phase) * p.swayAmp;
+            if (p.y < -14 || p.x < -20 || p.x > w + 20) {
+              pts[i] = mkEmber(false);
+              continue;
+            }
+            const fade = Math.min(1, Math.max(0.15, p.y / (h * 0.85)));
+            const alpha = p.a * fade * (0.85 + 0.15 * Math.sin(p.phase * 2.3));
+            if (p.glow) {
+              const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 4.2);
+              g.addColorStop(0, `hsla(${p.hue + 10}, 100%, 72%, ${alpha})`);
+              g.addColorStop(0.38, `hsla(${p.hue}, 100%, 55%, ${alpha * 0.48})`);
+              g.addColorStop(1, `hsla(${p.hue - 6}, 100%, 45%, 0)`);
+              ctx.beginPath();
+              ctx.fillStyle = g;
+              ctx.arc(p.x, p.y, p.r * 4.2, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.beginPath();
+            ctx.fillStyle = `hsla(${p.hue + 8}, 100%, ${p.glow ? 76 : 62}%, ${alpha})`;
+            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          requestAnimationFrame(step);
+        }
+        step();
+      })();
+
+      loadStatus();
+      setInterval(() => {
+        if (!document.hidden) loadStatus();
+      }, 3000);
+    })();
+  </script>
+</body>
+</html>

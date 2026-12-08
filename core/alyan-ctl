@@ -8,6 +8,7 @@ Single source of truth for:
   • Automated Installer (`install.sh`)
 """
 import argparse
+import base64
 import datetime as dt
 import hashlib
 import hmac
@@ -21,6 +22,7 @@ import ssl
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import uuid as uuid_mod
 from pathlib import Path
@@ -74,6 +76,19 @@ def verify_password(password: str, stored: str) -> bool:
         return hmac.compare_digest(dk.hex(), digest)
     except Exception:
         return False
+
+
+def new_sub_token(conn: sqlite3.Connection) -> str:
+    alphabet = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    for _ in range(32):
+        tok = "".join(secrets.choice(alphabet) for _ in range(14))
+        clash = conn.execute(
+            "SELECT 1 FROM ssh_users WHERE sub_token = ? UNION SELECT 1 FROM xray_users WHERE sub_token = ?",
+            (tok, tok),
+        ).fetchone()
+        if not clash:
+            return tok
+    return secrets.token_hex(8)
 
 
 # ─── SQLite Connection & Schema ──────────────────────────────────────────────
@@ -133,6 +148,14 @@ def get_db() -> sqlite3.Connection:
         """
     )
     conn.execute("UPDATE admins SET scope = 'all' WHERE role = 'viewer';")
+    for tbl in ("ssh_users", "xray_users"):
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if "sub_token" not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN sub_token TEXT NOT NULL DEFAULT ''")
+    for tbl, pk in (("ssh_users", "username"), ("xray_users", "uuid")):
+        missing = conn.execute(f"SELECT {pk} FROM {tbl} WHERE sub_token IS NULL OR sub_token = ''").fetchall()
+        for mr in missing:
+            conn.execute(f"UPDATE {tbl} SET sub_token = ? WHERE {pk} = ?", (new_sub_token(conn), mr[0]))
     conn.commit()
     return conn
 
@@ -980,6 +1003,7 @@ def format_ssh_row(row: sqlite3.Row, ssh_live: dict, is_viewer: bool = False) ->
         "expiry": row["expiry"],
         "status": row["status"],
         "owner": row["owner"],
+        "sub_token": "" if is_viewer else (row["sub_token"] if "sub_token" in row.keys() else ""),
     }
 
 
@@ -1027,12 +1051,13 @@ def ssh_add(
 
     today = dt.date.today().isoformat()
     owner = actor_info["username"]
+    sub_tok = new_sub_token(conn)
     conn.execute(
         """
-        INSERT INTO ssh_users (username, password, used_bytes, gb_limit, ip_limit, expiry, status, owner, created)
-        VALUES (?, ?, 0, ?, ?, ?, 'active', ?, ?)
+        INSERT INTO ssh_users (username, password, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token)
+        VALUES (?, ?, 0, ?, ?, ?, 'active', ?, ?, ?)
         """,
-        (u, pw, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today),
+        (u, pw, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today, sub_tok),
     )
     add_audit(conn, owner, "ssh_create", f"user={u} days={days} gb={gb_limit} ip={ip_limit}", ip)
     conn.commit()
@@ -1121,6 +1146,7 @@ def format_xray_row(row: sqlite3.Row, xray_live: dict, is_viewer: bool = False) 
         "expiry": row["expiry"],
         "status": row["status"],
         "owner": row["owner"],
+        "sub_token": "" if is_viewer else (row["sub_token"] if "sub_token" in row.keys() else ""),
     }
 
 
@@ -1159,12 +1185,13 @@ def xray_add(
     exp_date = (dt.date.today() + dt.timedelta(days=max(1, int(days)))).isoformat()
     today = dt.date.today().isoformat()
     owner = actor_info["username"]
+    sub_tok = new_sub_token(conn)
     conn.execute(
         """
-        INSERT INTO xray_users (uuid, username, proto, used_bytes, gb_limit, ip_limit, expiry, status, owner, created)
-        VALUES (?, ?, ?, 0, ?, ?, ?, 'active', ?, ?)
+        INSERT INTO xray_users (uuid, username, proto, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token)
+        VALUES (?, ?, ?, 0, ?, ?, ?, 'active', ?, ?, ?)
         """,
-        (uid, u, p, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today),
+        (uid, u, p, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today, sub_tok),
     )
     add_audit(conn, owner, "xray_create", f"proto={p} user={u}", ip)
     conn.commit()
@@ -1610,6 +1637,191 @@ def audit_list(conn: sqlite3.Connection, actor_info: dict, limit: int = 120) -> 
     return {"items": items}
 
 
+def build_xray_links_for_row(row: sqlite3.Row, domain: str) -> list[dict]:
+    uname = row["username"]
+    uid = row["uuid"]
+    proto = (row["proto"] or "vless").lower()
+    tag = urllib.parse.quote(uname, safe="")
+    if proto == "vmess":
+        def mk_vmess(port: int, tls: bool, net: str, path: str) -> str:
+            obj = {
+                "v": "2",
+                "ps": f"Alyan-{uname}-{'TLS' if tls else 'NTLS'}-{net.upper()}",
+                "add": domain,
+                "port": str(port),
+                "id": uid,
+                "aid": "0",
+                "scy": "auto",
+                "net": net,
+                "type": "none",
+                "host": domain,
+                "path": path,
+                "tls": "tls" if tls else "",
+                "sni": domain if tls else "",
+            }
+            return "vmess://" + base64.b64encode(json.dumps(obj, separators=(",", ":")).encode("utf-8")).decode("ascii")
+        return [
+            {"name": "VMess WS TLS (443)", "tag": "Recommended", "uri": mk_vmess(443, True, "ws", "/alyan-vmess")},
+            {"name": "VMess WS HTTP (80)", "tag": "Port 80", "uri": mk_vmess(80, False, "ws", "/alyan-vmess")},
+        ]
+    if proto == "trojan":
+        return [
+            {
+                "name": "Trojan WS TLS (443)",
+                "tag": "Recommended",
+                "uri": f"trojan://{uid}@{domain}:443?path=%2Falyan-trojan&security=tls&host={domain}&type=ws&sni={domain}#Alyan-{tag}-WS-TLS",
+            },
+            {
+                "name": "Trojan WS HTTP (80)",
+                "tag": "Port 80",
+                "uri": f"trojan://{uid}@{domain}:80?path=%2Falyan-trojan&security=none&host={domain}&type=ws#Alyan-{tag}-WS-80",
+            },
+        ]
+    return [
+        {
+            "name": "VLESS WS Mux TLS (443)",
+            "tag": "Recommended",
+            "uri": f"vless://{uid}@{domain}:443?path=%2Falyan-vless&security=tls&encryption=none&host={domain}&type=ws&sni={domain}&mux=1#Alyan-{tag}-WS-MUX",
+        },
+        {
+            "name": "VLESS WS TLS (443)",
+            "tag": "Standard",
+            "uri": f"vless://{uid}@{domain}:443?path=%2Falyan-vless&security=tls&encryption=none&host={domain}&type=ws&sni={domain}#Alyan-{tag}-WS-TLS",
+        },
+        {
+            "name": "VLESS WS HTTP (80)",
+            "tag": "Port 80",
+            "uri": f"vless://{uid}@{domain}:80?path=%2Falyan-vless&security=none&encryption=none&host={domain}&type=ws#Alyan-{tag}-WS-80",
+        },
+        {
+            "name": "VLESS XHTTP TLS (443)",
+            "tag": "Anti-DPI",
+            "uri": f"vless://{uid}@{domain}:443?path=%2Falyan-xhttp&security=tls&encryption=none&host={domain}&type=xhttp&sni={domain}#Alyan-{tag}-XHTTP",
+        },
+        {
+            "name": "VLESS gRPC TLS (443)",
+            "tag": "Low Latency",
+            "uri": f"vless://{uid}@{domain}:443?mode=gun&security=tls&encryption=none&type=grpc&serviceName=alyan-vless-grpc&sni={domain}#Alyan-{tag}-gRPC",
+        },
+    ]
+
+
+def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
+    tok = (token or "").strip()
+    if not re.match(r"^[A-Za-z0-9]{8,40}$", tok):
+        raise LookupError("Subscription link not found")
+
+    domain = get_setting(conn, "domain", "localhost")
+    location = get_setting(conn, "location", "Singapore, SG")
+    today_d = dt.date.today()
+    today_s = today_d.isoformat()
+    snap = read_live_snapshot()
+
+    xrow = conn.execute("SELECT * FROM xray_users WHERE sub_token = ?", (tok,)).fetchone()
+    if xrow:
+        used_b = int(xrow["used_bytes"])
+        gb_lim = float(xrow["gb_limit"])
+        ip_lim = int(xrow["ip_limit"])
+        exp_s = xrow["expiry"]
+        try:
+            exp_d = dt.date.fromisoformat(exp_s)
+            days_left = max(0, (exp_d - today_d).days)
+            exp_ts = int(dt.datetime(exp_d.year, exp_d.month, exp_d.day, 23, 59, 59, tzinfo=dt.timezone.utc).timestamp())
+        except Exception:
+            days_left = 0
+            exp_ts = 0
+
+        over_quota = gb_lim > 0 and used_b >= int(gb_lim * 1073741824)
+        is_expired = bool(exp_s and exp_s < today_s)
+        is_active = (xrow["status"] == "active") and (not over_quota) and (not is_expired)
+
+        reason = ""
+        if not is_active:
+            if is_expired:
+                reason = f"Validity expired on {exp_s}"
+            elif over_quota:
+                reason = f"{gb_lim:g} GB data quota completed"
+            else:
+                reason = "Account disabled by administrator"
+
+        live_entry = snap.get("xray_live", {}).get(xrow["uuid"], {})
+        online_cnt = int(live_entry.get("online", 0)) if is_active else 0
+
+        return {
+            "kind": "xray",
+            "live_key": xrow["uuid"],
+            "username": xrow["username"],
+            "proto": (xrow["proto"] or "vless").upper(),
+            "active": is_active,
+            "reason": reason,
+            "online": online_cnt,
+            "ip_limit": ip_lim,
+            "used_bytes": used_b,
+            "gb_limit": gb_lim,
+            "expiry": exp_s,
+            "expire_ts": exp_ts,
+            "days_left": days_left,
+            "domain": domain,
+            "location": location,
+            "sub_url": f"https://{domain}/sub/{tok}",
+            "links": build_xray_links_for_row(xrow, domain) if is_active else [],
+        }
+
+    srow = conn.execute("SELECT * FROM ssh_users WHERE sub_token = ?", (tok,)).fetchone()
+    if srow:
+        used_b = int(srow["used_bytes"])
+        gb_lim = float(srow["gb_limit"])
+        ip_lim = int(srow["ip_limit"])
+        exp_s = srow["expiry"]
+        try:
+            exp_d = dt.date.fromisoformat(exp_s)
+            days_left = max(0, (exp_d - today_d).days)
+            exp_ts = int(dt.datetime(exp_d.year, exp_d.month, exp_d.day, 23, 59, 59, tzinfo=dt.timezone.utc).timestamp())
+        except Exception:
+            days_left = 0
+            exp_ts = 0
+
+        over_quota = gb_lim > 0 and used_b >= int(gb_lim * 1073741824)
+        is_expired = bool(exp_s and exp_s < today_s)
+        is_active = (srow["status"] == "active") and (not over_quota) and (not is_expired)
+
+        reason = ""
+        if not is_active:
+            if is_expired:
+                reason = f"Validity expired on {exp_s}"
+            elif over_quota:
+                reason = f"{gb_lim:g} GB data quota completed"
+            else:
+                reason = "Account disabled by administrator"
+
+        live_entry = snap.get("ssh_live", {}).get(srow["username"], {})
+        online_cnt = int(live_entry.get("online", 0)) if is_active else 0
+        payload = f"GET /alyan HTTP/1.1[crlf]Host: {domain}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]"
+
+        return {
+            "kind": "ssh",
+            "live_key": srow["username"],
+            "username": srow["username"],
+            "proto": "SSH",
+            "active": is_active,
+            "reason": reason,
+            "online": online_cnt,
+            "ip_limit": ip_lim,
+            "used_bytes": used_b,
+            "gb_limit": gb_lim,
+            "expiry": exp_s,
+            "expire_ts": exp_ts,
+            "days_left": days_left,
+            "domain": domain,
+            "location": location,
+            "sub_url": f"https://{domain}/sub/{tok}",
+            "password": srow["password"] if is_active else "",
+            "payload": payload if is_active else "",
+        }
+
+    raise LookupError("Subscription link not found")
+
+
 # ─── CLI Subcommand Router ───────────────────────────────────────────────────
 def main():
     parser = argparse.ArgumentParser(prog="alyan-ctl", description="Alyan Webpanel Root Control Engine")
@@ -1689,6 +1901,8 @@ def main():
     p_adel.add_argument("--username", required=True)
 
     sub.add_parser("audit-list")
+    p_sub = sub.add_parser("sub-lookup")
+    p_sub.add_argument("--token", required=True)
 
     args = parser.parse_args()
 
@@ -1759,10 +1973,15 @@ def main():
             out = admin_del(conn, actor_info, args.username, ip=cip)
         elif args.cmd == "audit-list":
             out = audit_list(conn, actor_info)
+        elif args.cmd == "sub-lookup":
+            out = sub_lookup(conn, args.token)
         else:
             raise ValueError(f"Unhandled subcommand: {args.cmd}")
 
         print(json.dumps(out))
+    except LookupError as exc:
+        print(json.dumps({"error": str(exc), "code": 404}))
+        sys.exit(1)
     except PermissionError as exc:
         print(json.dumps({"error": str(exc), "code": 403}))
         sys.exit(1)
