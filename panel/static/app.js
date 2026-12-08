@@ -635,6 +635,15 @@
       inc.onclick = () => { inp.value = (+inp.value || 0) + step; };
     });
   }
+  function sortAccountsOnlineFirst(arr) {
+    const rank = (u) => {
+      if (!u || u.status === 'disabled') return 2;
+      const ipsLen = Array.isArray(u.ips) ? u.ips.length : 0;
+      const cnt = u.online != null ? Number(u.online) : ipsLen;
+      return (cnt > 0 || ipsLen > 0) ? 0 : 1;
+    };
+    return arr.slice().sort((a, b) => rank(a) - rank(b));
+  }
   function dataResetBoxHtml(existing) {
     if (!existing) return '';
     const limTxt = existing.gb_limit > 0 ? `${existing.gb_limit} GB` : 'Unlimited';
@@ -1015,7 +1024,9 @@
       const openUsersModalBody = $('#sshUsersSheetBody');
       if (openUsersModalBody) openUsersModalBody.innerHTML = sshUsersSheetHtml(getLiveUsersList());
 
-      const filtered = items.filter(u => u.username.toLowerCase().includes(STATE.searchSsh.toLowerCase()));
+      const filtered = sortAccountsOnlineFirst(
+        items.filter(u => u.username.toLowerCase().includes(STATE.searchSsh.toLowerCase()))
+      );
       const renderKey = filtered.map(u => `${u.username}:${u.status}:${u.online}:${u.used_bytes}:${(u.ips||[]).join(',')}`).join('|');
       if (host._lastRenderKey === renderKey) return;
       host._lastRenderKey = renderKey;
@@ -1284,7 +1295,9 @@
       if (liveMeta) liveMeta.innerHTML = `<i class="dot lit"></i> ${protoAll.length} clients · live 2s`;
 
       const q = (STATE.searchXray || '').toLowerCase();
-      const list = protoAll.filter(u => (u.username || '').toLowerCase().includes(q));
+      const list = sortAccountsOnlineFirst(
+        protoAll.filter(u => (u.username || '').toLowerCase().includes(q))
+      );
       const renderKey = list.map(u => `${u.uuid}:${u.status}:${u.online}:${u.used_bytes}:${(u.ips||[]).join(',')}`).join('|');
       if (host._lastRenderKey === renderKey) return;
       host._lastRenderKey = renderKey;
