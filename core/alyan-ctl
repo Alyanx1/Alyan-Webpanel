@@ -1815,7 +1815,6 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
             "domain": domain,
             "location": location,
             "sub_url": f"https://{domain}/sub/{tok}",
-            "password": srow["password"] if is_active else "",
             "payload": payload if is_active else "",
         }
 

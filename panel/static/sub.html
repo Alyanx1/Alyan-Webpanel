@@ -211,7 +211,6 @@
       const parts = location.pathname.replace(/\/+$/, '').split('/');
       const token = parts[parts.length - 1] || '';
       let state = null;
-      let showPw = false;
       let activeQrUri = '';
       let lastSig = '';
 
@@ -295,7 +294,7 @@
       function paint(force = false) {
         if (!state) return;
         const d = state;
-        const sig = JSON.stringify([d.active, d.online, d.used_bytes, d.gb_limit, d.expiry, d.days_left, d.reason, showPw, (d.links || []).length]);
+        const sig = JSON.stringify([d.active, d.online, d.used_bytes, d.gb_limit, d.expiry, d.days_left, d.reason, (d.links || []).length]);
         if (!force && sig === lastSig) return;
         lastSig = sig;
 
@@ -388,16 +387,6 @@
                   <div><div class="cred-lbl">Username</div><div class="cred-val">${esc(d.username)}</div></div>
                   <button type="button" class="btn-ghost" id="btnCpUser">Copy</button>
                 </div>
-                <div class="cred-box full">
-                  <div>
-                    <div class="cred-lbl">Password</div>
-                    <div class="cred-val">${showPw ? esc(d.password) : '••••••••••••'}</div>
-                  </div>
-                  <div style="display:flex;gap:6px">
-                    <button type="button" class="btn-ghost" id="btnTogPw">${showPw ? 'Hide' : 'Show'}</button>
-                    <button type="button" class="btn-warm" id="btnCpPw">Copy</button>
-                  </div>
-                </div>
               </div>
             </section>
 
@@ -470,12 +459,10 @@
             b.onclick = () => { const l = links[+b.dataset.lcp]; if (l) copyText(l.uri, `${l.name} copied`); };
           });
         } else if (isAct && d.kind === 'ssh') {
-          const fullTxt = `Host: ${d.domain}\nUsername: ${d.username}\nPassword: ${d.password}\nPayload: ${d.payload}`;
-          document.getElementById('btnCopyAllSsh').onclick = () => copyText(fullTxt, 'Full SSH details copied');
+          const fullTxt = `Host: ${d.domain}\nUsername: ${d.username}\nPayload: ${d.payload}`;
+          document.getElementById('btnCopyAllSsh').onclick = () => copyText(fullTxt, 'SSH details copied');
           document.getElementById('btnCpHost').onclick = () => copyText(d.domain, 'Host copied');
           document.getElementById('btnCpUser').onclick = () => copyText(d.username, 'Username copied');
-          document.getElementById('btnCpPw').onclick = () => copyText(d.password, 'Password copied');
-          document.getElementById('btnTogPw').onclick = () => { showPw = !showPw; paint(true); };
           document.getElementById('btnCpPayload').onclick = () => copyText(d.payload, 'Payload copied');
         }
       }
