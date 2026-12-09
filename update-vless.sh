@@ -1509,6 +1509,7 @@ def enforce_cycle():
         ssh_rows = conn.execute("SELECT * FROM ssh_users").fetchall()
 
         today = dt.date.today().isoformat()
+        now_wall = int(time.time())
         managed_ssh = {r["username"] for r in ssh_rows}
         ssh_sessions, ssh_deltas = scan_ssh_sessions(managed_ssh, hap_loop_ips)
         ssh_bps: dict[str, int] = {}
@@ -1516,6 +1517,21 @@ def enforce_cycle():
         # ─── 1. Enforce SSH Quotas, Expiry & Strict IP Limit Auto-Disable ───
         for r in ssh_rows:
             uname = r["username"]
+            trial_exp = int(r["trial_exp"] or 0) if "trial_exp" in r.keys() else 0
+            if trial_exp > 0 and now_wall >= trial_exp:
+                SSH_IP_STRIKES.pop(uname, None)
+                for s in ssh_sessions.get(uname, []):
+                    if s.get("pid"):
+                        subprocess.run(["kill", "-9", str(s["pid"])], stderr=subprocess.DEVNULL)
+                ssh_sessions[uname] = []
+                subprocess.run(["userdel", "-f", uname], stderr=subprocess.DEVNULL)
+                conn.execute("DELETE FROM ssh_users WHERE username = ?", (uname,))
+                conn.execute(
+                    "INSERT INTO audit_log (created_at, actor, action, detail, ip) VALUES (?, 'alyan-guard', 'ssh_trial_del', ?, 'local')",
+                    (dt.datetime.now().strftime("%H:%M:%S"), f"Trial SSH `{uname}` expired & auto-deleted"),
+                )
+                continue
+
             delta_b = int(ssh_deltas.get(uname, 0))
             ssh_bps[uname] = _smooth_bps(SSH_SPEED_EMA, uname, delta_b, dt_spd) if r["status"] == "active" and ssh_sessions.get(uname) else 0
             used = int(r["used_bytes"]) + delta_b
@@ -1674,6 +1690,19 @@ def enforce_cycle():
                 x_used = int(xr["used_bytes"])
                 x_gb = float(xr["gb_limit"] or 0)
                 x_iplim = int(xr["ip_limit"] or 0)
+                x_trial_exp = int(xr["trial_exp"] or 0) if "trial_exp" in xr.keys() else 0
+
+                if x_trial_exp > 0 and now_wall >= x_trial_exp:
+                    XRAY_IP_STRIKES.pop(x_uuid, None)
+                    XRAY_RECENT_IPS.pop(x_email, None)
+                    xray_live.pop(x_uuid, None)
+                    conn.execute("DELETE FROM xray_users WHERE uuid = ?", (x_uuid,))
+                    conn.execute(
+                        "INSERT INTO audit_log (created_at, actor, action, detail, ip) VALUES (?, 'alyan-guard', 'xray_trial_del', ?, 'local')",
+                        (dt.datetime.now().strftime("%H:%M:%S"), f"Trial {x_proto.upper()} `{x_uname}` expired & auto-deleted"),
+                    )
+                    xray_resync_needed = True
+                    continue
 
                 email_ips = XRAY_RECENT_IPS.get(x_email, {})
                 active = {ip: ts[1] for ip, ts in email_ips.items() if ts[1] >= keep_start}

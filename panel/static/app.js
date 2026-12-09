@@ -338,6 +338,14 @@
   const makeUuid = () => `${randHex(8)}-${randHex(4)}-4${randHex(3)}-${['8','9','a','b'][Math.floor(Math.random()*4)]}${randHex(3)}-${randHex(12)}`;
   const daysFromNow = (d) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
   const daysLeft = (iso) => Math.max(0, Math.ceil((new Date(iso + 'T23:59:59').getTime() - Date.now()) / 86400000));
+  const fmtTrialLeft = (trialExp) => {
+    const sec = Math.max(0, Number(trialExp || 0) - Math.floor(Date.now() / 1000));
+    if (sec <= 0) return 'expiring';
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+    if (h > 0) return `${h}h ${m}m`;
+    if (m > 0) return `${m}m`;
+    return `${sec}s`;
+  };
 
   function renderQrSvg(text) {
     const N = 29;
@@ -391,6 +399,124 @@
     $('#subCloseBtn').onclick = closeSheet;
     $('#subCopyIcon').onclick = () => copyText(subUrl, 'Full subscription link copied');
     $('#subCopyFullBtn').onclick = () => copyText(subUrl, 'Full subscription link copied');
+  }
+  function openTrialForm(kind = 'ssh', proto = 'vless', onCreated = null) {
+    if (STATE.me && STATE.me.role === 'viewer') return;
+    const isSsh = kind === 'ssh';
+    const randTag = randHex(4);
+    const defUser = `trial_${randTag}`;
+    const defPass = randHex(6);
+    const presets = [
+      { label: '5 min', val: 5, unit: 'min' },
+      { label: '15 min', val: 15, unit: 'min' },
+      { label: '30 min', val: 30, unit: 'min' },
+      { label: '1 hr', val: 1, unit: 'hr' },
+      { label: '3 hr', val: 3, unit: 'hr' },
+      { label: '10 hr', val: 10, unit: 'hr' },
+      { label: '24 hr', val: 24, unit: 'hr' }
+    ];
+    openSheet(
+      isSsh ? 'Create SSH Quick Trial' : `Create ${proto.toUpperCase()} Quick Trial`,
+      'AUTO-DELETE TRIAL GENERATOR',
+      `
+      <form class="stack" id="trialForm" autocomplete="off">
+        <div class="${isSsh ? 'row2' : 'row2'}">
+          <label class="field"><span>Trial Username</span><input name="username" required pattern="[A-Za-z0-9_-]{1,31}" value="${defUser}" /></label>
+          ${isSsh
+            ? `<label class="field"><span>Password</span><input name="password" required value="${defPass}" /></label>`
+            : `<label class="field"><span>Protocol</span>
+                <select name="proto">
+                  <option value="vless" ${proto === 'vless' ? 'selected' : ''}>VLESS</option>
+                  <option value="vmess" ${proto === 'vmess' ? 'selected' : ''}>VMess</option>
+                  <option value="trojan" ${proto === 'trojan' ? 'selected' : ''}>Trojan</option>
+                </select>
+              </label>`}
+        </div>
+        <div class="row2">
+          <label class="field">
+            <span>Duration Value (Custom)</span>
+            <div class="stepper"><button type="button">−</button><input id="trDurVal" type="number" min="1" value="30" data-step="5" required /><button type="button">+</button></div>
+          </label>
+          <label class="field">
+            <span>Unit</span>
+            <select id="trDurUnit">
+              <option value="min" selected>Minutes</option>
+              <option value="hr">Hours</option>
+            </select>
+          </label>
+        </div>
+        <div class="chip-row" id="trPresetRow">
+          ${presets.map(p => `<button type="button" class="chip-btn ${p.val === 30 && p.unit === 'min' ? 'on' : ''}" data-pv="${p.val}" data-pu="${p.unit}">${p.label}</button>`).join('')}
+        </div>
+        <div class="reset-banner" id="trPreviewBanner">${ic('bolt')}<span id="trPreviewTxt">Auto-deletes after 30 minutes</span></div>
+        <div class="row2">
+          <label class="field"><span>GB Limit (0=∞)</span><div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" step="any" value="1" data-step="1"/><button type="button">+</button></div></label>
+          <label class="field"><span>User Limit (0=∞)</span><div class="stepper"><button type="button">−</button><input name="ip_limit" type="number" min="0" value="1" data-step="1"/><button type="button">+</button></div></label>
+        </div>
+        <div class="foot">
+          <button type="button" class="btn" id="trCancel">Cancel</button>
+          <button type="submit" class="btn btn-flame" id="trSubmit">${ic('bolt')}<span>Create Trial</span></button>
+        </div>
+      </form>`
+    );
+    const sh = $('#sheet');
+    bindSteppers(sh);
+    const valInp = $('#trDurVal', sh);
+    const unitSel = $('#trDurUnit', sh);
+    const prevTxt = $('#trPreviewTxt', sh);
+
+    const calcMinutes = () => {
+      const v = Math.max(1, Math.round(Number(valInp.value || 1)));
+      return unitSel.value === 'hr' ? v * 60 : v;
+    };
+    const syncPreview = () => {
+      const mins = calcMinutes();
+      const v = Math.max(1, Math.round(Number(valInp.value || 1)));
+      const expAt = new Date(Date.now() + mins * 60000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      prevTxt.innerHTML = `Auto-deletes after <b>${mins} min</b> (${v} ${unitSel.value === 'hr' ? 'hr' : 'min'}) · at <b>${expAt}</b>`;
+      $$('.chip-btn', sh).forEach(c => {
+        c.classList.toggle('on', Number(c.dataset.pv) === v && c.dataset.pu === unitSel.value);
+      });
+    };
+    valInp.oninput = syncPreview;
+    unitSel.onchange = syncPreview;
+    $$('.stepper button', sh).forEach(b => b.addEventListener('click', () => setTimeout(syncPreview, 0)));
+    $$('.chip-btn', sh).forEach(c => {
+      c.onclick = () => {
+        valInp.value = c.dataset.pv;
+        unitSel.value = c.dataset.pu;
+        syncPreview();
+      };
+    });
+    syncPreview();
+    $('#trCancel', sh).onclick = closeSheet;
+    $('#trialForm', sh).onsubmit = async (e) => {
+      e.preventDefault();
+      const subBtn = $('#trSubmit', sh);
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      fd.trial_minutes = calcMinutes();
+      fd.days = 1;
+      subBtn.disabled = true;
+      subBtn.textContent = 'Creating...';
+      try {
+        if (isSsh) {
+          const r = await api('/ssh', { method: 'POST', body: fd });
+          toast(`Trial SSH ${r.item.username} created (${fd.trial_minutes}m)`);
+          if (onCreated) onCreated();
+          showSshTicket(r.item);
+        } else {
+          const r = await api('/xray', { method: 'POST', body: fd });
+          STATE.xrayProto = r.item.proto;
+          toast(`Trial ${r.item.proto.toUpperCase()} ${r.item.username} created (${fd.trial_minutes}m)`);
+          if (onCreated) onCreated();
+          showXrayLinks(r.item);
+        }
+      } catch (err) {
+        toast(err.message, 'err');
+        subBtn.disabled = false;
+        subBtn.innerHTML = `${ic('bolt')}<span>Create Trial</span>`;
+      }
+    };
   }
   function buildSshPayload(domain) {
     return `GET /alyan HTTP/1.1[crlf]Host: ${domain}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
@@ -1030,10 +1156,12 @@
       isViewer ? '' : `
        <button class="btn sm" id="btnLiveIps">${ic('wifi')}<span id="btnLiveIpsTxt">Connected IPs (${getLiveIps().length})</span></button>
        <button class="btn sm" id="btnLiveUsers">${ic('user')}<span id="btnLiveUsersTxt">Live Users (${getLiveUsersTotal()})</span></button>
+       <button class="btn sm" id="btnSshTrial">${ic('bolt')}<span>Quick Trial</span></button>
        <button class="btn btn-flame sm" id="btnAddSsh">${ic('plus')}<span>Create SSH Account</span></button>`
     );
     if (!isViewer) {
       const btnAdd = $('#btnAddSsh'); if (btnAdd) btnAdd.onclick = () => openSshForm();
+      const btnTr = $('#btnSshTrial'); if (btnTr) btnTr.onclick = () => openTrialForm('ssh', 'ssh', renderTunnels);
       const btnLive = $('#btnLiveIps'); if (btnLive) btnLive.onclick = () => openSheet('Live Connected SSH IPs', 'REAL-IP CORRELATOR · LIVE 2S', `<div id="sshLiveSheetBody">${sshSheetHtml(getLiveIps())}</div>`);
       const btnUsers = $('#btnLiveUsers'); if (btnUsers) btnUsers.onclick = () => openSheet('Live Connected SSH Users', 'REAL-TIME ACTIVE SESSIONS · LIVE 2S', `<div id="sshUsersSheetBody">${sshUsersSheetHtml(getLiveUsersList())}</div>`);
     }
@@ -1096,8 +1224,8 @@
           <div class="acc-top">
             ${hexAvatar(u.username[0].toUpperCase(), !isDis && onlineCnt > 0)}
             <div>
-              <div class="acc-n">${esc(u.username)} ${badgeHtml}</div>
-              <div class="acc-m">owner <b>${esc(u.owner)}</b> · exp <b>${esc(u.expiry)}</b> (${daysLeft(u.expiry)}d)</div>
+              <div class="acc-n">${esc(u.username)} ${badgeHtml} ${u.trial_exp > 0 ? `<span class="pill lit">TRIAL · ${fmtTrialLeft(u.trial_exp)}</span>` : ''}</div>
+              <div class="acc-m">owner <b>${esc(u.owner)}</b> · ${u.trial_exp > 0 ? `auto-del in <b>${fmtTrialLeft(u.trial_exp)}</b>` : `exp <b>${esc(u.expiry)}</b> (${daysLeft(u.expiry)}d)`}</div>
             </div>
           </div>
           <div class="meter">
@@ -1301,10 +1429,12 @@
         isViewer ? '' : `
          <button class="btn sm" id="btnXrayLiveIps">${ic('wifi')}<span id="btnXrayLiveIpsTxt">Connected IPs (${getLiveIps().length})</span></button>
          <button class="btn sm" id="btnXrayLiveUsers">${ic('user')}<span id="btnXrayLiveUsersTxt">Live Users (${getXrayLiveUsersTotal()})</span></button>
+         <button class="btn sm" id="btnXrayTrial">${ic('bolt')}<span>Quick Trial</span></button>
          <button class="btn btn-flame sm" id="btnAddXray">${ic('plus')}<span>Create ${curP}</span></button>`
       );
       if (!isViewer) {
         const btnAdd = $('#btnAddXray'); if (btnAdd) btnAdd.onclick = () => openXrayForm(STATE.xrayProto || 'vless');
+        const btnTr = $('#btnXrayTrial'); if (btnTr) btnTr.onclick = () => openTrialForm('xray', STATE.xrayProto || 'vless', renderXray);
         const btnLive = $('#btnXrayLiveIps'); if (btnLive) btnLive.onclick = () => openSheet('Live Connected Xray IPs', 'REAL-IP CORRELATOR · LIVE 2S', `<div id="xrayLiveSheetBody">${xraySheetHtml(getLiveIps())}</div>`);
         const btnXUsers = $('#btnXrayLiveUsers'); if (btnXUsers) btnXUsers.onclick = () => openSheet(`Live Connected ${curP} Users`, 'REAL-TIME ACTIVE SESSIONS · LIVE 2S', `<div id="xrayUsersSheetBody">${xrayUsersSheetHtml(getXrayLiveUsersList())}</div>`);
       }
@@ -1380,8 +1510,8 @@
           <div class="acc-top">
             ${hexAvatar(u.username[0].toUpperCase(), !isDis && onlineCnt > 0)}
             <div>
-              <div class="acc-n">${esc(u.username)} ${badgeHtml}</div>
-              <div class="acc-m"><b>${esc(u.proto.toUpperCase())}</b> · cap <b>${u.ip_limit > 0 ? u.ip_limit + ' Users' : 'Unlimited'}</b> · exp <b>${esc(u.expiry)}</b></div>
+              <div class="acc-n">${esc(u.username)} ${badgeHtml} ${u.trial_exp > 0 ? `<span class="pill lit">TRIAL</span>` : ''}</div>
+              <div class="acc-m"><b>${esc(u.proto.toUpperCase())}</b> · cap <b>${u.ip_limit > 0 ? u.ip_limit + ' Users' : 'Unlimited'}</b> · ${u.trial_exp > 0 ? 'auto-del' : `exp <b>${esc(u.expiry)}</b>`}</div>
               <div class="uuid" data-cpuuid="${esc(u.uuid)}">${esc(u.uuid.slice(0, 18))}… ${ic('copy')}</div>
             </div>
           </div>
@@ -1392,7 +1522,7 @@
           <div class="acc-stats">
             <div class="st" title="${onlineCnt} Active Users"><span>LIVE USERS</span><b>${onlineCnt}</b></div>
             <div class="st" title="Live Speed · ${esc(wsPath)}"><span>LIVE SPEED</span><b>${fmtSpeed(!isDis && onlineCnt > 0 ? u.bps : 0)}</b></div>
-            <div class="st"><span>EXPIRY</span><b>${daysLeft(u.expiry)}d</b></div>
+            <div class="st"><span>${u.trial_exp > 0 ? 'TRIAL LEFT' : 'EXPIRY'}</span><b>${u.trial_exp > 0 ? fmtTrialLeft(u.trial_exp) : `${daysLeft(u.expiry)}d`}</b></div>
           </div>
           <div class="acc-act">
             <button class="btn sm btn-flame" data-xlinks="${esc(u.uuid)}">${ic('qr')}<span>Links &amp; QR</span></button>

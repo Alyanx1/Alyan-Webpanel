@@ -399,6 +399,17 @@
             </section>`;
         }
 
+        const trialLeftSec = d.trial_exp > 0 ? Math.max(0, Number(d.trial_exp) - Math.floor(Date.now() / 1000)) : 0;
+        const fmtTrialRem = (sec) => {
+          if (sec <= 0) return 'Expired';
+          const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+          if (h > 0) return `${h}h ${m}m`;
+          if (m > 0) return `${m}m ${s}s`;
+          return `${s}s`;
+        };
+        const remTimeTxt = d.trial_exp > 0 ? fmtTrialRem(trialLeftSec) : `${d.days_left} Days`;
+        const remTimeColor = d.trial_exp > 0 ? (trialLeftSec > 60 && isAct ? '#ffd36b' : '#ff7b7b') : (d.days_left > 3 && isAct ? '#f5f2ee' : '#ff7b7b');
+
         const root = document.getElementById('portalRoot');
         root.innerHTML = `
           <section class="card card-hero ${!isAct ? 'is-dis' : ''}">
@@ -408,7 +419,7 @@
                 <div>
                   <div class="uname-row">
                     <h1 class="uname">${esc(d.username)}</h1>
-                    <span class="proto-tag">${esc(d.proto)}</span>
+                    <span class="proto-tag">${esc(d.proto)}${d.trial_exp > 0 ? ' · TRIAL' : ''}</span>
                   </div>
                   <div class="exp-sub">Expiry Date: <b>${esc(d.expiry)}</b></div>
                 </div>
@@ -419,7 +430,7 @@
             <div class="stats-3">
               <div class="st-box">
                 <div class="st-lbl">Remaining</div>
-                <div class="st-val" style="color:${d.days_left > 3 && isAct ? '#f5f2ee' : '#ff7b7b'}">${d.days_left} Days</div>
+                <div class="st-val" style="color:${remTimeColor}">${esc(remTimeTxt)}</div>
               </div>
               <div class="st-box">
                 <div class="st-lbl">Data Left</div>

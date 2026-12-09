@@ -152,6 +152,8 @@ def get_db() -> sqlite3.Connection:
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
         if "sub_token" not in cols:
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN sub_token TEXT NOT NULL DEFAULT ''")
+        if "trial_exp" not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN trial_exp INTEGER NOT NULL DEFAULT 0")
     for tbl, pk in (("ssh_users", "username"), ("xray_users", "uuid")):
         missing = conn.execute(f"SELECT {pk} FROM {tbl} WHERE sub_token IS NULL OR sub_token = ''").fetchall()
         for mr in missing:
@@ -1004,6 +1006,7 @@ def format_ssh_row(row: sqlite3.Row, ssh_live: dict, is_viewer: bool = False) ->
         "status": row["status"],
         "owner": row["owner"],
         "sub_token": "" if is_viewer else (row["sub_token"] if "sub_token" in row.keys() else ""),
+        "trial_exp": int(row["trial_exp"]) if "trial_exp" in row.keys() and row["trial_exp"] else 0,
     }
 
 
@@ -1025,6 +1028,7 @@ def ssh_add(
     gb_limit: float = 0.0,
     ip_limit: int = 2,
     ip: str = "local",
+    trial_minutes: int = 0,
 ) -> dict:
     check_write_permission(conn, actor_info, creating=True)
     u = validate_username(username)
@@ -1041,11 +1045,20 @@ def ssh_add(
         with shells_file.open("a", encoding="utf-8") as sf:
             sf.write("\n/bin/false\n")
 
-    exp_date = (dt.date.today() + dt.timedelta(days=max(1, int(days)))).isoformat()
-    if subprocess.run(["id", "-u", u], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        subprocess.run(["usermod", "-s", "/bin/false", "-e", exp_date, u], check=True, stderr=subprocess.PIPE)
+    t_mins = max(0, int(trial_minutes or 0))
+    if t_mins > 0:
+        trial_exp = int(time.time()) + (t_mins * 60)
+        exp_date = dt.datetime.fromtimestamp(trial_exp).date().isoformat()
+        chage_date = (dt.date.today() + dt.timedelta(days=max(1, (t_mins // 1440) + 1))).isoformat()
     else:
-        subprocess.run(["useradd", "-M", "-N", "-s", "/bin/false", "-e", exp_date, u], check=True, stderr=subprocess.PIPE)
+        trial_exp = 0
+        exp_date = (dt.date.today() + dt.timedelta(days=max(1, int(days)))).isoformat()
+        chage_date = exp_date
+
+    if subprocess.run(["id", "-u", u], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        subprocess.run(["usermod", "-s", "/bin/false", "-e", chage_date, u], check=True, stderr=subprocess.PIPE)
+    else:
+        subprocess.run(["useradd", "-M", "-N", "-s", "/bin/false", "-e", chage_date, u], check=True, stderr=subprocess.PIPE)
     subprocess.run(["chpasswd"], input=f"{u}:{pw}\n", text=True, check=True, stderr=subprocess.PIPE)
     subprocess.run(["usermod", "-U", u], stderr=subprocess.DEVNULL)
 
@@ -1054,12 +1067,13 @@ def ssh_add(
     sub_tok = new_sub_token(conn)
     conn.execute(
         """
-        INSERT INTO ssh_users (username, password, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token)
-        VALUES (?, ?, 0, ?, ?, ?, 'active', ?, ?, ?)
+        INSERT INTO ssh_users (username, password, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token, trial_exp)
+        VALUES (?, ?, 0, ?, ?, ?, 'active', ?, ?, ?, ?)
         """,
-        (u, pw, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today, sub_tok),
+        (u, pw, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today, sub_tok, trial_exp),
     )
-    add_audit(conn, owner, "ssh_create", f"user={u} days={days} gb={gb_limit} ip={ip_limit}", ip)
+    audit_msg = f"user={u} trial={t_mins}m gb={gb_limit} ip={ip_limit}" if t_mins > 0 else f"user={u} days={days} gb={gb_limit} ip={ip_limit}"
+    add_audit(conn, owner, "ssh_trial" if t_mins > 0 else "ssh_create", audit_msg, ip)
     conn.commit()
 
     row = conn.execute("SELECT * FROM ssh_users WHERE username = ?", (u,)).fetchone()
@@ -1147,6 +1161,7 @@ def format_xray_row(row: sqlite3.Row, xray_live: dict, is_viewer: bool = False) 
         "status": row["status"],
         "owner": row["owner"],
         "sub_token": "" if is_viewer else (row["sub_token"] if "sub_token" in row.keys() else ""),
+        "trial_exp": int(row["trial_exp"]) if "trial_exp" in row.keys() and row["trial_exp"] else 0,
     }
 
 
@@ -1169,6 +1184,7 @@ def xray_add(
     ip_limit: int = 2,
     custom_uuid: str = "",
     ip: str = "local",
+    trial_minutes: int = 0,
 ) -> dict:
     check_write_permission(conn, actor_info, creating=True)
     u = validate_username(username)
@@ -1182,18 +1198,26 @@ def xray_add(
     if conn.execute("SELECT 1 FROM xray_users WHERE LOWER(username) = LOWER(?) AND proto = ?", (u, p)).fetchone():
         raise ValueError(f"{p.upper()} client '{u}' already exists")
 
-    exp_date = (dt.date.today() + dt.timedelta(days=max(1, int(days)))).isoformat()
+    t_mins = max(0, int(trial_minutes or 0))
+    if t_mins > 0:
+        trial_exp = int(time.time()) + (t_mins * 60)
+        exp_date = dt.datetime.fromtimestamp(trial_exp).date().isoformat()
+    else:
+        trial_exp = 0
+        exp_date = (dt.date.today() + dt.timedelta(days=max(1, int(days)))).isoformat()
+
     today = dt.date.today().isoformat()
     owner = actor_info["username"]
     sub_tok = new_sub_token(conn)
     conn.execute(
         """
-        INSERT INTO xray_users (uuid, username, proto, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token)
-        VALUES (?, ?, ?, 0, ?, ?, ?, 'active', ?, ?, ?)
+        INSERT INTO xray_users (uuid, username, proto, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token, trial_exp)
+        VALUES (?, ?, ?, 0, ?, ?, ?, 'active', ?, ?, ?, ?)
         """,
-        (uid, u, p, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today, sub_tok),
+        (uid, u, p, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today, sub_tok, trial_exp),
     )
-    add_audit(conn, owner, "xray_create", f"proto={p} user={u}", ip)
+    audit_msg = f"proto={p} user={u} trial={t_mins}m" if t_mins > 0 else f"proto={p} user={u}"
+    add_audit(conn, owner, "xray_trial" if t_mins > 0 else "xray_create", audit_msg, ip)
     conn.commit()
     sync_xray_config(conn, reload_service=True)
 
@@ -1706,6 +1730,39 @@ def build_xray_links_for_row(row: sqlite3.Row, domain: str) -> list[dict]:
     ]
 
 
+def _eval_sub_validity(row: sqlite3.Row, today_d: dt.date, today_s: str) -> tuple[bool, str, int, int, int]:
+    used_b = int(row["used_bytes"])
+    gb_lim = float(row["gb_limit"])
+    exp_s = row["expiry"]
+    trial_exp = int(row["trial_exp"]) if "trial_exp" in row.keys() and row["trial_exp"] else 0
+    now_ts = int(time.time())
+    if trial_exp > 0:
+        exp_ts = trial_exp
+        days_left = 0
+        is_expired = now_ts >= trial_exp
+    else:
+        try:
+            exp_d = dt.date.fromisoformat(exp_s)
+            days_left = max(0, (exp_d - today_d).days)
+            exp_ts = int(dt.datetime(exp_d.year, exp_d.month, exp_d.day, 23, 59, 59, tzinfo=dt.timezone.utc).timestamp())
+        except Exception:
+            days_left = 0
+            exp_ts = 0
+        is_expired = bool(exp_s and exp_s < today_s)
+
+    over_quota = gb_lim > 0 and used_b >= int(gb_lim * 1073741824)
+    is_active = (row["status"] == "active") and (not over_quota) and (not is_expired)
+    reason = ""
+    if not is_active:
+        if is_expired:
+            reason = "Trial expired" if trial_exp > 0 else f"Validity expired on {exp_s}"
+        elif over_quota:
+            reason = f"{gb_lim:g} GB data quota completed"
+        else:
+            reason = "Account disabled by administrator"
+    return is_active, reason, exp_ts, days_left, trial_exp
+
+
 def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
     tok = (token or "").strip()
     if not re.match(r"^[A-Za-z0-9]{8,40}$", tok):
@@ -1719,31 +1776,7 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
 
     xrow = conn.execute("SELECT * FROM xray_users WHERE sub_token = ?", (tok,)).fetchone()
     if xrow:
-        used_b = int(xrow["used_bytes"])
-        gb_lim = float(xrow["gb_limit"])
-        ip_lim = int(xrow["ip_limit"])
-        exp_s = xrow["expiry"]
-        try:
-            exp_d = dt.date.fromisoformat(exp_s)
-            days_left = max(0, (exp_d - today_d).days)
-            exp_ts = int(dt.datetime(exp_d.year, exp_d.month, exp_d.day, 23, 59, 59, tzinfo=dt.timezone.utc).timestamp())
-        except Exception:
-            days_left = 0
-            exp_ts = 0
-
-        over_quota = gb_lim > 0 and used_b >= int(gb_lim * 1073741824)
-        is_expired = bool(exp_s and exp_s < today_s)
-        is_active = (xrow["status"] == "active") and (not over_quota) and (not is_expired)
-
-        reason = ""
-        if not is_active:
-            if is_expired:
-                reason = f"Validity expired on {exp_s}"
-            elif over_quota:
-                reason = f"{gb_lim:g} GB data quota completed"
-            else:
-                reason = "Account disabled by administrator"
-
+        is_active, reason, exp_ts, days_left, trial_exp = _eval_sub_validity(xrow, today_d, today_s)
         live_entry = snap.get("xray_live", {}).get(xrow["uuid"], {})
         online_cnt = int(live_entry.get("online", 0)) if is_active else 0
 
@@ -1755,11 +1788,12 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
             "active": is_active,
             "reason": reason,
             "online": online_cnt,
-            "ip_limit": ip_lim,
-            "used_bytes": used_b,
-            "gb_limit": gb_lim,
-            "expiry": exp_s,
+            "ip_limit": int(xrow["ip_limit"]),
+            "used_bytes": int(xrow["used_bytes"]),
+            "gb_limit": float(xrow["gb_limit"]),
+            "expiry": xrow["expiry"],
             "expire_ts": exp_ts,
+            "trial_exp": trial_exp,
             "days_left": days_left,
             "domain": domain,
             "location": location,
@@ -1769,31 +1803,7 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
 
     srow = conn.execute("SELECT * FROM ssh_users WHERE sub_token = ?", (tok,)).fetchone()
     if srow:
-        used_b = int(srow["used_bytes"])
-        gb_lim = float(srow["gb_limit"])
-        ip_lim = int(srow["ip_limit"])
-        exp_s = srow["expiry"]
-        try:
-            exp_d = dt.date.fromisoformat(exp_s)
-            days_left = max(0, (exp_d - today_d).days)
-            exp_ts = int(dt.datetime(exp_d.year, exp_d.month, exp_d.day, 23, 59, 59, tzinfo=dt.timezone.utc).timestamp())
-        except Exception:
-            days_left = 0
-            exp_ts = 0
-
-        over_quota = gb_lim > 0 and used_b >= int(gb_lim * 1073741824)
-        is_expired = bool(exp_s and exp_s < today_s)
-        is_active = (srow["status"] == "active") and (not over_quota) and (not is_expired)
-
-        reason = ""
-        if not is_active:
-            if is_expired:
-                reason = f"Validity expired on {exp_s}"
-            elif over_quota:
-                reason = f"{gb_lim:g} GB data quota completed"
-            else:
-                reason = "Account disabled by administrator"
-
+        is_active, reason, exp_ts, days_left, trial_exp = _eval_sub_validity(srow, today_d, today_s)
         live_entry = snap.get("ssh_live", {}).get(srow["username"], {})
         online_cnt = int(live_entry.get("online", 0)) if is_active else 0
         payload = f"GET /alyan HTTP/1.1[crlf]Host: {domain}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]"
@@ -1806,11 +1816,12 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
             "active": is_active,
             "reason": reason,
             "online": online_cnt,
-            "ip_limit": ip_lim,
-            "used_bytes": used_b,
-            "gb_limit": gb_lim,
-            "expiry": exp_s,
+            "ip_limit": int(srow["ip_limit"]),
+            "used_bytes": int(srow["used_bytes"]),
+            "gb_limit": float(srow["gb_limit"]),
+            "expiry": srow["expiry"],
             "expire_ts": exp_ts,
+            "trial_exp": trial_exp,
             "days_left": days_left,
             "domain": domain,
             "location": location,
@@ -1858,6 +1869,7 @@ def main():
     p_sadd.add_argument("--days", type=int, default=30)
     p_sadd.add_argument("--gb-limit", type=float, default=0.0)
     p_sadd.add_argument("--ip-limit", type=int, default=2)
+    p_sadd.add_argument("--trial-minutes", type=int, default=0)
 
     p_sedit = sub.add_parser("ssh-edit")
     p_sedit.add_argument("--username", required=True)
@@ -1874,6 +1886,7 @@ def main():
     p_xadd.add_argument("--gb-limit", type=float, default=0.0)
     p_xadd.add_argument("--ip-limit", type=int, default=2)
     p_xadd.add_argument("--uuid", default="")
+    p_xadd.add_argument("--trial-minutes", type=int, default=0)
 
     p_xedit = sub.add_parser("xray-edit")
     p_xedit.add_argument("--uuid", required=True)
@@ -1942,7 +1955,7 @@ def main():
         elif args.cmd == "ssh-list":
             out = ssh_list(conn, actor_info)
         elif args.cmd == "ssh-add":
-            out = ssh_add(conn, actor_info, args.username, args.password, args.days, args.gb_limit, args.ip_limit, ip=cip)
+            out = ssh_add(conn, actor_info, args.username, args.password, args.days, args.gb_limit, args.ip_limit, ip=cip, trial_minutes=args.trial_minutes)
         elif args.cmd == "ssh-edit":
             out = ssh_edit(conn, actor_info, args.username, json.loads(args.json), ip=cip)
         elif args.cmd == "ssh-del":
@@ -1953,7 +1966,7 @@ def main():
         elif args.cmd == "xray-list":
             out = xray_list(conn, actor_info)
         elif args.cmd == "xray-add":
-            out = xray_add(conn, actor_info, args.username, args.proto, args.days, args.gb_limit, args.ip_limit, args.uuid, ip=cip)
+            out = xray_add(conn, actor_info, args.username, args.proto, args.days, args.gb_limit, args.ip_limit, args.uuid, ip=cip, trial_minutes=args.trial_minutes)
         elif args.cmd == "xray-edit":
             out = xray_edit(conn, actor_info, args.uuid, json.loads(args.json), ip=cip)
         elif args.cmd == "xray-del":
