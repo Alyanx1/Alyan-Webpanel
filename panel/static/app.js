@@ -363,6 +363,28 @@
     const d = (cfg && cfg.domain) || location.hostname;
     return `https://${d}/sub/${u.sub_token}`;
   }
+  function showSubSheet(u, protoLabel) {
+    const subUrl = buildSubUrl(u, STATE.cfg);
+    if (!subUrl) return;
+    openSheet(u.username, `${protoLabel} · SUBSCRIPTION LINK`, `
+      <div class="stack">
+        <div class="link-row" style="border-color:rgba(255,106,0,.38);background:rgba(255,90,0,.07)">
+          <div style="min-width:0">
+            <b>${esc(u.username)} <span class="muted tiny">(${esc(protoLabel)})</span></b>
+            <code>${esc(subUrl)}</code>
+          </div>
+          <a class="icon-btn sm" title="Open Status Page" href="${esc(subUrl)}" target="_blank" rel="noopener">${ic('globe')}</a>
+          <button class="icon-btn sm" type="button" title="Copy Full Subscription Link" id="subCopyIcon">${ic('copy')}</button>
+        </div>
+        <div class="foot">
+          <button type="button" class="btn" id="subCloseBtn">Close</button>
+          <button type="button" class="btn btn-flame" id="subCopyFullBtn">${ic('copy')}<span>Copy Subscription Link</span></button>
+        </div>
+      </div>`);
+    $('#subCloseBtn').onclick = closeSheet;
+    $('#subCopyIcon').onclick = () => copyText(subUrl, 'Full subscription link copied');
+    $('#subCopyFullBtn').onclick = () => copyText(subUrl, 'Full subscription link copied');
+  }
   function buildSshPayload(domain) {
     return `GET /alyan HTTP/1.1[crlf]Host: ${domain}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]`;
   }
@@ -1091,7 +1113,7 @@
 
       if (!isViewer) {
         $$('[data-ticket]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.username === b.dataset.ticket); if (u) showSshTicket(u); }; });
-        $$('[data-sub]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.username === b.dataset.sub); if (u) copyText(buildSubUrl(u, STATE.cfg), 'SSH Subscription link copied'); }; });
+        $$('[data-sub]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.username === b.dataset.sub); if (u) showSubSheet(u, 'SSH'); }; });
         $$('[data-toggle]', host).forEach(b => {
           b.onclick = async () => {
             const nextStatus = b.dataset.dis === '1' ? 'active' : 'disabled';
@@ -1377,7 +1399,7 @@
       if (!isViewer) {
         $$('[data-cpuuid]', host).forEach(el => { el.onclick = () => copyText(el.dataset.cpuuid, 'UUID copied'); });
         $$('[data-xlinks]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.uuid === b.dataset.xlinks); if (u) showXrayLinks(u); }; });
-        $$('[data-xsub]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.uuid === b.dataset.xsub); if (u) copyText(buildSubUrl(u, STATE.cfg), `${u.proto.toUpperCase()} Subscription link copied`); }; });
+        $$('[data-xsub]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.uuid === b.dataset.xsub); if (u) showSubSheet(u, (u.proto || 'VLESS').toUpperCase()); }; });
         $$('[data-xtoggle]', host).forEach(b => {
           b.onclick = async () => {
             const nextStatus = b.dataset.dis === '1' ? 'active' : 'disabled';
