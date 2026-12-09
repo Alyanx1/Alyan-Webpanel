@@ -327,6 +327,13 @@
     return v.toFixed(2) + ' ' + u[i];
   };
   const fmtRate = (bps) => fmtBytes(bps) + '/s';
+  const fmtSpeed = (bps) => {
+    const n = Math.max(0, Number(bps) || 0);
+    if (n <= 0) return '—';
+    const mbps = (n * 8) / 1000000;
+    if (mbps >= 1) return mbps.toFixed(1) + ' Mbps';
+    return Math.max(1, Math.round(n / 1024)) + ' KB/s';
+  };
   const randHex = (n) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join('');
   const makeUuid = () => `${randHex(8)}-${randHex(4)}-4${randHex(3)}-${['8','9','a','b'][Math.floor(Math.random()*4)]}${randHex(3)}-${randHex(12)}`;
   const daysFromNow = (d) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
@@ -995,14 +1002,14 @@
     const isViewer = STATE.me && STATE.me.role === 'viewer';
 
     const sshSheetHtml = (liveIps) => liveIps.length
-      ? `<div class="tbl-wrap"><table><thead><tr><th>User</th><th>Client IP</th></tr></thead><tbody>${liveIps.map(r => `<tr><td><b>${esc(r.user)}</b></td><td>${esc(r.ip)}</td></tr>`).join('')}</tbody></table></div>`
+      ? `<div class="tbl-wrap"><table><thead><tr><th>User</th><th>Client IP</th><th>Network / ISP</th></tr></thead><tbody>${liveIps.map(r => `<tr><td><b>${esc(r.user)}</b></td><td class="mono">${esc(r.ip)}</td><td><span class="pill">${esc(r.isp || 'Checking…')}</span></td></tr>`).join('')}</tbody></table></div>`
       : `<div class="empty"><p>No active SSH-WS, SSL or Dropbear sessions right now.</p></div>`;
 
     const initData = await api('/ssh');
     items = initData.items || [];
     STATE.cfg = initData.cfg; syncHud();
 
-    const getLiveIps = () => items.flatMap(u => (u.status === 'disabled' ? [] : (u.ips || [])).map(ip => ({ user: u.username, ip })));
+    const getLiveIps = () => items.flatMap(u => (u.status === 'disabled' ? [] : (u.ips || [])).map(ip => ({ user: u.username, ip, isp: (u.ip_isps && u.ip_isps[ip]) || '' })));
     const getLiveUsersTotal = () => items.reduce((acc, u) => acc + (u.status === 'disabled' ? 0 : (u.online || (u.ips || []).length || 0)), 0);
     const getLiveUsersList = () => items
       .filter(u => u.status !== 'disabled' && (u.online > 0 || (u.ips && u.ips.length > 0)))
@@ -1056,7 +1063,7 @@
       const filtered = sortAccountsOnlineFirst(
         items.filter(u => u.username.toLowerCase().includes(STATE.searchSsh.toLowerCase()))
       );
-      const renderKey = filtered.map(u => `${u.username}:${u.status}:${u.online}:${u.used_bytes}:${(u.ips||[]).join(',')}`).join('|');
+      const renderKey = filtered.map(u => `${u.username}:${u.status}:${u.online}:${u.used_bytes}:${u.bps||0}:${(u.ips||[]).join(',')}`).join('|');
       if (host._lastRenderKey === renderKey) return;
       host._lastRenderKey = renderKey;
 
@@ -1097,9 +1104,10 @@
             <div class="meter-h"><span>DATA QUOTA</span><b>${fmtBytes(u.used_bytes)} / ${u.gb_limit > 0 ? u.gb_limit + ' GB' : '∞'}</b></div>
             <div class="bar ${u.gb_limit > 0 ? '' : 'inf'}"><i style="width:${pct.toFixed(1)}%"></i></div>
           </div>
-          <div class="acc-stats cols2">
+          <div class="acc-stats">
             <div class="st"><span>USER LIMIT</span><b>${u.ip_limit > 0 ? u.ip_limit + ' Users' : 'Unlimited'}</b></div>
             <div class="st" title="${onlineCnt} Active Users"><span>LIVE USERS</span><b>${onlineCnt}</b></div>
+            <div class="st"><span>LIVE SPEED</span><b>${fmtSpeed(!isDis && onlineCnt > 0 ? u.bps : 0)}</b></div>
           </div>
           <div class="acc-act">
             <button class="btn sm btn-flame" data-ticket="${esc(u.username)}"><span>Info</span></button>
@@ -1249,7 +1257,7 @@
     const isViewer = STATE.me && STATE.me.role === 'viewer';
 
     const xraySheetHtml = (liveIps) => liveIps.length
-      ? `<div class="tbl-wrap"><table><thead><tr><th>Client</th><th>Protocol</th><th>Client IP</th></tr></thead><tbody>${liveIps.map(r => `<tr><td><b>${esc(r.user)}</b></td><td>${esc(r.proto)}</td><td>${esc(r.ip)}</td></tr>`).join('')}</tbody></table></div>`
+      ? `<div class="tbl-wrap"><table><thead><tr><th>Client</th><th>Protocol</th><th>Client IP</th><th>Network / ISP</th></tr></thead><tbody>${liveIps.map(r => `<tr><td><b>${esc(r.user)}</b></td><td>${esc(r.proto)}</td><td class="mono">${esc(r.ip)}</td><td><span class="pill">${esc(r.isp || 'Checking…')}</span></td></tr>`).join('')}</tbody></table></div>`
       : `<div class="empty"><p>No active VLESS, VMess or Trojan sessions right now.</p></div>`;
 
     let initData = {};
@@ -1266,7 +1274,7 @@
 
     const getLiveIps = () => items
       .filter(u => u.status !== 'disabled' && u.proto === (STATE.xrayProto || 'vless'))
-      .flatMap((u, idx) => (u.ips || []).map((ip, idx) => ({ user: `${u.username} (S${idx + 1})`, proto: (u.proto || 'vless').toUpperCase(), ip })));
+      .flatMap((u) => (u.ips || []).map((ip, idx) => ({ user: `${u.username} (S${idx + 1})`, proto: (u.proto || 'vless').toUpperCase(), ip, isp: (u.ip_isps && u.ip_isps[ip]) || '' })));
 
     const getXrayLiveUsersTotal = () => items
       .filter(u => u.proto === (STATE.xrayProto || 'vless'))
@@ -1338,7 +1346,7 @@
       const list = sortAccountsOnlineFirst(
         protoAll.filter(u => (u.username || '').toLowerCase().includes(q))
       );
-      const renderKey = list.map(u => `${u.uuid}:${u.status}:${u.online}:${u.used_bytes}:${(u.ips||[]).join(',')}`).join('|');
+      const renderKey = list.map(u => `${u.uuid}:${u.status}:${u.online}:${u.used_bytes}:${u.bps||0}:${(u.ips||[]).join(',')}`).join('|');
       if (host._lastRenderKey === renderKey) return;
       host._lastRenderKey = renderKey;
 
@@ -1383,7 +1391,7 @@
           </div>
           <div class="acc-stats">
             <div class="st" title="${onlineCnt} Active Users"><span>LIVE USERS</span><b>${onlineCnt}</b></div>
-            <div class="st" title="${esc(wsPath)}"><span>WS PATH</span><b>${esc(wsPath)}</b></div>
+            <div class="st" title="Live Speed · ${esc(wsPath)}"><span>LIVE SPEED</span><b>${fmtSpeed(!isDis && onlineCnt > 0 ? u.bps : 0)}</b></div>
             <div class="st"><span>EXPIRY</span><b>${daysLeft(u.expiry)}d</b></div>
           </div>
           <div class="acc-act">

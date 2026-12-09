@@ -934,6 +934,19 @@ WSD_PORT_LAST_BYTES: dict[str, int] = {}
 PID_LAST_IO_BYTES: dict[int, int] = {}
 
 SSH_IP_STRIKES: dict[str, int] = {}
+LAST_SPEED_TS: float = 0.0
+SSH_SPEED_EMA: dict[str, float] = {}
+XRAY_SPEED_EMA: dict[str, float] = {}
+
+
+def _smooth_bps(cache: dict[str, float], key: str, delta_b: int, dt_s: float) -> int:
+    inst = max(0.0, float(delta_b)) / max(0.3, dt_s)
+    prev = cache.get(key, 0.0)
+    ema = (0.55 * inst) + (0.45 * prev)
+    if inst == 0.0 and ema < 128.0:
+        ema = 0.0
+    cache[key] = ema
+    return int(ema)
 
 XRAY_BIN = Path("/usr/local/bin/xray")
 XRAY_ACCESS_LOG = Path("/var/log/xray/access.log")
@@ -1481,6 +1494,10 @@ def enforce_cycle():
         return
 
     CYCLE_TICK += 1
+    global LAST_SPEED_TS
+    now_mono_spd = time.monotonic()
+    dt_spd = (now_mono_spd - LAST_SPEED_TS) if LAST_SPEED_TS > 0 else 0.5
+    LAST_SPEED_TS = now_mono_spd
     hap_loop_ips = query_haproxy_sessions()
 
     conn = db_conn()
@@ -1494,11 +1511,13 @@ def enforce_cycle():
         today = dt.date.today().isoformat()
         managed_ssh = {r["username"] for r in ssh_rows}
         ssh_sessions, ssh_deltas = scan_ssh_sessions(managed_ssh, hap_loop_ips)
+        ssh_bps: dict[str, int] = {}
 
         # ─── 1. Enforce SSH Quotas, Expiry & Strict IP Limit Auto-Disable ───
         for r in ssh_rows:
             uname = r["username"]
             delta_b = int(ssh_deltas.get(uname, 0))
+            ssh_bps[uname] = _smooth_bps(SSH_SPEED_EMA, uname, delta_b, dt_spd) if r["status"] == "active" and ssh_sessions.get(uname) else 0
             used = int(r["used_bytes"]) + delta_b
             if delta_b > 0:
                 conn.execute("UPDATE ssh_users SET used_bytes = ? WHERE username = ?", (used, uname))
@@ -1606,11 +1625,13 @@ def enforce_cycle():
                             em = m_stat.group(1).lower()
                             user_totals[em] = user_totals.get(em, 0) + int(st.get("value", 0))
 
+                    xray_deltas: dict[str, int] = {}
                     for em, total_b in user_totals.items():
                         prev_b = XRAY_LAST_BYTES.get(em, total_b)
                         delta_x = total_b - prev_b
                         XRAY_LAST_BYTES[em] = total_b
                         if delta_x > 0:
+                            xray_deltas[em] = delta_x
                             active_emails.add(em)
                             if "@" in em:
                                 x_user, x_proto = em.split("@", 1)
@@ -1684,10 +1705,13 @@ def enforce_cycle():
 
                 active_count = len(clean_user_ips)
                 is_active = (xr["status"] == "active")
+                dx = xray_deltas.get(x_email, 0) if "xray_deltas" in locals() else 0
+                xbps = _smooth_bps(XRAY_SPEED_EMA, x_uuid, dx, dt_spd) if (is_active and active_count > 0) else 0
 
                 xray_live[x_uuid] = {
                     "online": active_count if is_active else 0,
                     "ips": clean_user_ips if is_active else [],
+                    "bps": xbps,
                 }
 
                 if not is_active:
@@ -1741,7 +1765,7 @@ def enforce_cycle():
     ssh_live = {}
     for uname, conns in ssh_sessions.items():
         ips = sorted({c["ip"] for c in conns if c.get("ip")})
-        ssh_live[uname] = {"online": len(conns), "ips": ips}
+        ssh_live[uname] = {"online": len(conns), "ips": ips, "bps": ssh_bps.get(uname, 0)}
 
     now_int = int(time.time())
     snapshot = {

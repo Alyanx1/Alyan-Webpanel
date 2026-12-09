@@ -7,11 +7,13 @@ Executes privileged OS/tunneling mutations exclusively via `sudo -n /usr/local/b
 import asyncio
 import base64
 import hmac
+import ipaddress
 import json
 import os
 import re
 import secrets
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +43,9 @@ SUB_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 SUB_CACHE_TTL = 2.0
 SUB_MISS_FAILURES: dict[str, list[float]] = {}
 SUB_TOKEN_RE = re.compile(r"^[A-Za-z0-9]{8,40}$")
+ISP_CACHE: dict[str, str] = {}
+ISP_INFLIGHT: set[str] = set()
+ISP_MAX_CACHE = 4096
 
 
 def load_or_create_secret() -> bytes:
@@ -272,8 +277,68 @@ def read_live_snap() -> dict[str, Any]:
     return {}
 
 
+def _normalize_isp(raw_isp: str, raw_org: str) -> str:
+    txt = f"{raw_isp} {raw_org}".lower()
+    for keys, label in (
+        (("mobilink", "jazz", "pmcl"), "Jazz"),
+        (("cmpak", "zong"), "Zong"),
+        (("telenor",), "Telenor"),
+        (("ufone", "ptml"), "Ufone"),
+        (("ptcl", "pakistan telecom"), "PTCL"),
+        (("stormfiber", "cybernet", "cyber internet"), "StormFiber"),
+        (("nayatel",), "Nayatel"),
+        (("transworld",), "Transworld"),
+        (("optic", "fiberlink"), "FiberLink"),
+    ):
+        if any(k in txt for k in keys):
+            return label
+    clean = (raw_isp or raw_org or "Unknown").strip()
+    return clean[:24] if len(clean) > 24 else clean
+
+
+def _fetch_isp_sync(ip: str) -> str:
+    try:
+        req = urllib.request.Request(
+            f"http://ip-api.com/json/{ip}?fields=status,isp,org",
+            headers={"User-Agent": "AlyanPanel/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+        if data.get("status") == "success":
+            return _normalize_isp(str(data.get("isp") or ""), str(data.get("org") or ""))
+    except Exception:
+        pass
+    return "Unknown"
+
+
+async def resolve_ip_isp(ip: str):
+    try:
+        label = await asyncio.to_thread(_fetch_isp_sync, ip)
+        if len(ISP_CACHE) >= ISP_MAX_CACHE:
+            ISP_CACHE.clear()
+        ISP_CACHE[ip] = label
+    finally:
+        ISP_INFLIGHT.discard(ip)
+
+
+def schedule_isp_lookup(ip: str):
+    if ip in ISP_CACHE or ip in ISP_INFLIGHT or len(ISP_INFLIGHT) >= 8:
+        return
+    try:
+        if not ipaddress.ip_address(ip).is_global:
+            return
+    except ValueError:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+        ISP_INFLIGHT.add(ip)
+        loop.create_task(resolve_ip_isp(ip))
+    except RuntimeError:
+        pass
+
+
 def overlay_live_items(data: dict[str, Any], snap_key: str, id_field: str, is_viewer: bool) -> dict[str, Any]:
-    """Merge zero-lag live online/ips state from /run/alyan-live.json onto cached account rows."""
+    """Merge zero-lag live online/ips/speed state from /run/alyan-live.json onto cached account rows."""
     snap = read_live_snap()
     live_map = snap.get(snap_key)
     if not isinstance(live_map, dict):
@@ -284,10 +349,21 @@ def overlay_live_items(data: dict[str, Any], snap_key: str, id_field: str, is_vi
         if r.get("status") == "disabled" or is_viewer:
             r["online"] = 0
             r["ips"] = []
+            r["bps"] = 0
+            r["ip_isps"] = {}
         else:
             live = live_map.get(r.get(id_field, ""), {})
+            ips = list(live.get("ips", []))
             r["online"] = int(live.get("online", 0))
-            r["ips"] = list(live.get("ips", []))
+            r["ips"] = ips
+            r["bps"] = int(live.get("bps", 0))
+            ip_isps: dict[str, str] = {}
+            for ip in ips:
+                if ip in ISP_CACHE:
+                    ip_isps[ip] = ISP_CACHE[ip]
+                else:
+                    schedule_isp_lookup(ip)
+            r["ip_isps"] = ip_isps
         items.append(r)
     return {**data, "items": items}
 
