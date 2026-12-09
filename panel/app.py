@@ -46,6 +46,8 @@ SUB_TOKEN_RE = re.compile(r"^[A-Za-z0-9]{8,40}$")
 ISP_CACHE: dict[str, str] = {}
 ISP_INFLIGHT: set[str] = set()
 ISP_MAX_CACHE = 4096
+PENDING_2FA: dict[str, dict[str, Any]] = {}
+TWOFA_DIR = Path("/run/alyan-2fa")
 
 
 def load_or_create_secret() -> bytes:
@@ -192,6 +194,76 @@ async def api_auth_me(request: Request):
     return data
 
 
+def _send_tg_sync(bot_cfg: dict[str, Any], text: str, reply_markup: dict | None = None):
+    token = str(bot_cfg.get("token") or "").strip()
+    admin_ids = [x.strip() for x in str(bot_cfg.get("admin_id") or "").split(",") if x.strip()]
+    if not token or not admin_ids or not bot_cfg.get("enabled"):
+        return
+    for cid in admin_ids:
+        try:
+            body_d: dict[str, Any] = {"chat_id": cid, "text": text, "parse_mode": "HTML"}
+            if reply_markup:
+                body_d["reply_markup"] = reply_markup
+            req = urllib.request.Request(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data=json.dumps(body_d).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            urllib.request.urlopen(req, timeout=4.0).read()
+        except Exception:
+            pass
+
+
+def schedule_tg_security(bot_cfg: dict[str, Any], text: str, reply_markup: dict | None = None):
+    if not bot_cfg or not bot_cfg.get("enabled") or not bot_cfg.get("token") or not bot_cfg.get("admin_id"):
+        return
+    try:
+        asyncio.get_running_loop().create_task(asyncio.to_thread(_send_tg_sync, dict(bot_cfg), text, reply_markup))
+    except RuntimeError:
+        pass
+
+
+def issue_login_session(data: dict[str, Any], request: Request, response: Response) -> dict[str, Any]:
+    now = time.time()
+    sid = secrets.token_urlsafe(24)
+    csrf = secrets.token_hex(24)
+    SESSIONS[sid] = {
+        "username": data["user"]["username"],
+        "role": data["user"]["role"],
+        "csrf": csrf,
+        "exp": now + SESSION_TTL,
+    }
+    save_sessions(SESSIONS)
+    is_https = request.headers.get("x-forwarded-proto", "").lower() == "https" or request.url.scheme == "https"
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=sign_sid(sid),
+        max_age=SESSION_TTL,
+        httponly=True,
+        secure=is_https,
+        samesite="lax",
+        path="/",
+    )
+    return {**data, "csrf": csrf}
+
+
+async def notify_failed_login(username: str, ip: str):
+    try:
+        cfg_res = await run_ctl(["bot-config"], actor="system", ip=ip)
+        cfg = cfg_res.get("cfg", {})
+        sec = cfg.get("security", {})
+        if sec.get("login_alerts", True):
+            isp_lbl = ISP_CACHE.get(ip) or await asyncio.to_thread(_fetch_isp_sync, ip)
+            schedule_tg_security(
+                cfg.get("bot", {}),
+                f"⚠️ <b>Failed Panel Login Attempt</b>\n"
+                f"👤 <b>User:</b> <code>{username}</code>\n"
+                f"🌐 <b>IP:</b> <code>{ip}</code> ({isp_lbl})",
+            )
+    except Exception:
+        pass
+
+
 @app.post("/api/auth/login")
 async def api_auth_login(request: Request, response: Response):
     ip = client_ip(request)
@@ -215,31 +287,131 @@ async def api_auth_login(request: Request, response: Response):
         )
     except HTTPException:
         LOGIN_FAILURES.setdefault(ip, []).append(now)
+        asyncio.get_running_loop().create_task(notify_failed_login(username, ip))
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
     LOGIN_FAILURES.pop(ip, None)
-    sid = secrets.token_urlsafe(24)
-    csrf = secrets.token_hex(24)
-    SESSIONS[sid] = {
-        "username": data["user"]["username"],
-        "role": data["user"]["role"],
-        "csrf": csrf,
-        "exp": now + SESSION_TTL,
-    }
-    save_sessions(SESSIONS)
+    cfg = data.get("cfg", {})
+    sec = cfg.get("security", {})
+    bot_cfg = cfg.get("bot", {})
+    isp_lbl = ISP_CACHE.get(ip) or ""
+    if not isp_lbl:
+        schedule_isp_lookup(ip)
 
-    is_https = request.headers.get("x-forwarded-proto", "").lower() == "https" or request.url.scheme == "https"
-    response.set_cookie(
-        key=COOKIE_NAME,
-        value=sign_sid(sid),
-        max_age=SESSION_TTL,
-        httponly=True,
-        secure=is_https,
-        samesite="lax",
-        path="/",
-    )
-    data["csrf"] = csrf
-    return data
+    if not sec.get("twofa_enabled"):
+        if sec.get("login_alerts", True):
+            schedule_tg_security(
+                bot_cfg,
+                f"✅ <b>Alyan Webpanel Login</b>\n"
+                f"👤 <b>User:</b> <code>{data['user']['username']}</code> ({data['user']['role']})\n"
+                f"🌐 <b>IP:</b> <code>{ip}</code>" + (f" ({isp_lbl})" if isp_lbl else ""),
+            )
+        return issue_login_session(data, request, response)
+
+    # Mode 2: Telegram 2FA + Master Recovery Password
+    for k in [k for k, v in PENDING_2FA.items() if v.get("exp", 0) <= now]:
+        PENDING_2FA.pop(k, None)
+
+    nonce = secrets.token_urlsafe(18).replace("-", "").replace("_", "")[:24]
+    otp = f"{secrets.randbelow(900000) + 100000}"
+    PENDING_2FA[nonce] = {
+        "data": data,
+        "otp": otp,
+        "ip": ip,
+        "tries": 0,
+        "exp": now + 300.0,
+    }
+    bot_ready = bool(bot_cfg.get("enabled") and bot_cfg.get("token") and bot_cfg.get("admin_id"))
+    if bot_ready:
+        schedule_tg_security(
+            bot_cfg,
+            f"🔐 <b>ALYAN WEBPANEL — 2FA APPROVAL</b>\n"
+            f"👤 <b>User:</b> <code>{data['user']['username']}</code>\n"
+            f"🌐 <b>IP:</b> <code>{ip}</code>" + (f" ({isp_lbl})" if isp_lbl else "") + "\n"
+            f"🔢 <b>OTP Code:</b> <code>{otp}</code>\n\n"
+            f"Tap <b>Approve</b> below or enter the OTP in panel.",
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Approve Login", "callback_data": f"2fa_ok:{nonce}"},
+                        {"text": "🚫 Reject", "callback_data": f"2fa_no:{nonce}"},
+                    ]
+                ]
+            },
+        )
+    return {
+        "requires_2fa": True,
+        "nonce": nonce,
+        "has_master": bool(sec.get("has_master")),
+        "bot_ready": bot_ready,
+    }
+
+
+@app.get("/api/auth/2fa/status")
+async def api_auth_2fa_status(nonce: str, request: Request, response: Response):
+    clean_n = re.sub(r"[^A-Za-z0-9]", "", (nonce or "").strip())
+    chal = PENDING_2FA.get(clean_n)
+    if not chal or chal.get("exp", 0) <= time.time():
+        PENDING_2FA.pop(clean_n, None)
+        return {"status": "expired"}
+
+    dec_file = TWOFA_DIR / f"{clean_n}.json"
+    if dec_file.exists():
+        try:
+            dec = json.loads(dec_file.read_text(encoding="utf-8")).get("decision")
+        except Exception:
+            dec = ""
+        try:
+            dec_file.unlink(missing_ok=True)
+        except Exception:
+            pass
+        PENDING_2FA.pop(clean_n, None)
+        if dec == "approve":
+            return {"status": "approved", **issue_login_session(chal["data"], request, response)}
+        return {"status": "rejected"}
+    return {"status": "pending"}
+
+
+@app.post("/api/auth/2fa/verify")
+async def api_auth_2fa_verify(request: Request, response: Response):
+    ip = client_ip(request)
+    body = await request.json()
+    clean_n = re.sub(r"[^A-Za-z0-9]", "", str(body.get("nonce") or "").strip())
+    chal = PENDING_2FA.get(clean_n)
+    if not chal or chal.get("exp", 0) <= time.time():
+        PENDING_2FA.pop(clean_n, None)
+        raise HTTPException(status_code=401, detail="2FA session expired — sign in again")
+
+    master_pw = str(body.get("master_password") or "")
+    otp_in = str(body.get("otp") or "").strip()
+    data = chal["data"]
+    bot_cfg = data.get("cfg", {}).get("bot", {})
+
+    if master_pw:
+        try:
+            await run_ctl(["verify-master", "--password", master_pw], actor="root", ip=ip)
+        except HTTPException:
+            chal["tries"] = chal.get("tries", 0) + 1
+            if chal["tries"] >= 5:
+                PENDING_2FA.pop(clean_n, None)
+                raise HTTPException(status_code=429, detail="Too many failed attempts — sign in again")
+            raise HTTPException(status_code=401, detail="Invalid Master Recovery Password")
+        PENDING_2FA.pop(clean_n, None)
+        schedule_tg_security(
+            bot_cfg,
+            f"🔑 <b>Webpanel Login via Master Password</b>\n👤 <b>User:</b> <code>{data['user']['username']}</code>\n🌐 <b>IP:</b> <code>{ip}</code>",
+        )
+        return issue_login_session(data, request, response)
+
+    if not otp_in or not hmac.compare_digest(otp_in, chal["otp"]):
+        chal["tries"] = chal.get("tries", 0) + 1
+        if chal["tries"] >= 5:
+            PENDING_2FA.pop(clean_n, None)
+            raise HTTPException(status_code=429, detail="Too many failed OTP attempts — sign in again")
+        raise HTTPException(status_code=401, detail="Invalid 6-digit OTP code")
+
+    PENDING_2FA.pop(clean_n, None)
+    return issue_login_session(data, request, response)
 
 
 @app.post("/api/auth/logout")

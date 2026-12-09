@@ -1936,6 +1936,44 @@
             ${isViewer ? '' : `<div><button type="submit" class="btn btn-flame sm">${ic('check')}<span>Save SSH Banner</span></button></div>`}
           </form>
         </section>
+
+        ${STATE.me && STATE.me.role === 'super' ? (() => {
+          const sec = cfg.security || {};
+          return `
+        <!-- Login Security & 2FA -->
+        <section class="mod span2">
+          <div class="mod-h">
+            <h3>${ic('shield')} Login Security &amp; Telegram 2FA</h3>
+            <span class="pill ${sec.twofa_enabled ? 'lit' : ''}">${sec.twofa_enabled ? '2FA ACTIVE' : '2FA OFF'}</span>
+          </div>
+          <form class="stack" id="secForm" autocomplete="off">
+            <div class="row2">
+              <div class="data-reset-box">
+                <div class="dr-meta">
+                  <small>Mode 3 · Login Alerts</small>
+                  <b>Telegram Alert on Login &amp; Failed Attempts</b>
+                </div>
+                <button type="button" id="togAlerts" class="switch ${sec.login_alerts !== false ? 'on' : ''}" data-val="${sec.login_alerts !== false ? '1' : '0'}"></button>
+              </div>
+              <div class="data-reset-box">
+                <div class="dr-meta">
+                  <small>Mode 2 · 2FA Approval</small>
+                  <b>Require Telegram Approve / OTP on Every Login</b>
+                </div>
+                <button type="button" id="togTwofa" class="switch ${sec.twofa_enabled ? 'on' : ''}" data-val="${sec.twofa_enabled ? '1' : '0'}"></button>
+              </div>
+            </div>
+            <label class="field">
+              <span>Master Recovery Password (Emergency Bypass when Telegram Bot is down)</span>
+              <input name="master_password" type="password" minlength="6" placeholder="${sec.has_master ? 'Master password is set (enter new to change)' : 'Set emergency master password (min 6 chars)'}" autocomplete="new-password"/>
+              <small>${sec.has_master ? '✓ Master Recovery Password configured' : '⚠ Not set yet — recommended before turning on 2FA'}</small>
+            </label>
+            <div>
+              <button type="submit" class="btn btn-flame sm">${ic('lock')}<span>Save Security Settings</span></button>
+            </div>
+          </form>
+        </section>`;
+        })() : ''}
       </div>`;
 
     if (!isViewer) {
@@ -1993,6 +2031,36 @@
         await api('/service/all/restart', { method: 'POST' });
         toast('Wire-Speed BBR+FQ + SSH-WS + SSL stack optimized & restarted');
       };
+      if ($('#secForm')) {
+        const bindTog = (id) => {
+          const el = $(id);
+          if (!el) return;
+          el.onclick = () => {
+            const nxt = el.dataset.val === '1' ? '0' : '1';
+            el.dataset.val = nxt;
+            el.classList.toggle('on', nxt === '1');
+          };
+        };
+        bindTog('#togAlerts');
+        bindTog('#togTwofa');
+        $('#secForm').onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = Object.fromEntries(new FormData(e.target).entries());
+          const secBody = {
+            login_alerts: $('#togAlerts').dataset.val === '1',
+            twofa_enabled: $('#togTwofa').dataset.val === '1',
+          };
+          if (fd.master_password && fd.master_password.trim()) {
+            secBody.master_password = fd.master_password.trim();
+          }
+          try {
+            const r = await api('/settings', { method: 'POST', body: { security: secBody } });
+            if (r.cfg) STATE.cfg = r.cfg;
+            toast('Login Security & 2FA settings saved');
+            renderForge();
+          } catch (err) { toast(err.message, 'err'); }
+        };
+      }
     }
   }
 
@@ -2326,12 +2394,95 @@
       $('#meLogout').onclick = async () => { await api('/auth/logout', { method: 'POST' }); closeSheet(); showLogin(); };
     };
 
+    let active2faNonce = '';
+    let active2faPoll = null;
+    let useMasterMode = false;
+
+    const reset2faUi = () => {
+      if (active2faPoll) { clearInterval(active2faPoll); active2faPoll = null; }
+      active2faNonce = '';
+      useMasterMode = false;
+      $('#loginForm').hidden = false;
+      $('#twofaForm').hidden = true;
+      $('#twofaErr').textContent = '';
+      $('#twofaOtp').value = '';
+      $('#twofaMaster').value = '';
+      $('#otpWrap').hidden = false;
+      $('#masterWrap').hidden = true;
+      $('#twofaToggleMode').textContent = 'Use Master Password';
+    };
+
+    const start2faStep = (r) => {
+      active2faNonce = r.nonce;
+      useMasterMode = !r.bot_ready && r.has_master;
+      $('#loginForm').hidden = true;
+      $('#twofaForm').hidden = false;
+      $('#twofaErr').textContent = '';
+      $('#otpWrap').hidden = useMasterMode;
+      $('#masterWrap').hidden = !useMasterMode;
+      $('#twofaToggleMode').textContent = useMasterMode ? 'Use Telegram OTP' : 'Use Master Password';
+      $('#twofaHint').textContent = r.bot_ready
+        ? 'Enter the 6-digit OTP sent to Telegram, or tap Approve in your Bot.'
+        : 'Telegram Bot is offline/unconfigured — unlock with your Master Recovery Password.';
+      $('#twofaPollNote').textContent = r.bot_ready ? 'Waiting for Telegram approval or OTP…' : 'Emergency Master Password mode';
+      setTimeout(() => (useMasterMode ? $('#twofaMaster') : $('#twofaOtp')).focus(), 40);
+
+      if (active2faPoll) clearInterval(active2faPoll);
+      if (r.bot_ready) {
+        active2faPoll = setInterval(async () => {
+          if (!active2faNonce || $('#twofaForm').hidden) return;
+          try {
+            const st = await api(`/auth/2fa/status?nonce=${encodeURIComponent(active2faNonce)}`);
+            if (st.status === 'approved') {
+              reset2faUi();
+              STATE.me = st.user; STATE.cfg = st.cfg;
+              showApp();
+            } else if (st.status === 'rejected') {
+              reset2faUi();
+              $('#loginErr').textContent = 'Login rejected via Telegram Bot';
+            } else if (st.status === 'expired') {
+              reset2faUi();
+              $('#loginErr').textContent = '2FA request expired — sign in again';
+            }
+          } catch {}
+        }, 1500);
+      }
+    };
+
+    $('#twofaToggleMode').onclick = () => {
+      useMasterMode = !useMasterMode;
+      $('#twofaErr').textContent = '';
+      $('#otpWrap').hidden = useMasterMode;
+      $('#masterWrap').hidden = !useMasterMode;
+      $('#twofaToggleMode').textContent = useMasterMode ? 'Use Telegram OTP' : 'Use Master Password';
+      setTimeout(() => (useMasterMode ? $('#twofaMaster') : $('#twofaOtp')).focus(), 30);
+    };
+    $('#twofaBack').onclick = reset2faUi;
+
+    $('#twofaForm').onsubmit = async (e) => {
+      e.preventDefault();
+      $('#twofaErr').textContent = '';
+      const payload = { nonce: active2faNonce };
+      if (useMasterMode) payload.master_password = $('#twofaMaster').value;
+      else payload.otp = $('#twofaOtp').value.trim();
+      try {
+        const r = await api('/auth/2fa/verify', { method: 'POST', body: payload });
+        reset2faUi();
+        STATE.me = r.user; STATE.cfg = r.cfg;
+        showApp();
+      } catch (err) { $('#twofaErr').textContent = err.message; }
+    };
+
     $('#loginForm').onsubmit = async (e) => {
       e.preventDefault();
       $('#loginErr').textContent = '';
       const fd = Object.fromEntries(new FormData(e.target).entries());
       try {
         const r = await api('/auth/login', { method: 'POST', body: fd });
+        if (r.requires_2fa) {
+          start2faStep(r);
+          return;
+        }
         STATE.me = r.user; STATE.cfg = r.cfg;
         showApp();
       } catch (err) { $('#loginErr').textContent = err.message; }

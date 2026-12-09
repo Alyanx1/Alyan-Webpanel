@@ -247,6 +247,7 @@ def detect_os_and_cpu() -> tuple[str, str, str]:
 def build_cfg_dict(conn: sqlite3.Connection) -> dict:
     os_name, kernel, cpu_model = detect_os_and_cpu()
     bot = json.loads(get_setting(conn, "bot_json", '{"enabled":false,"token":"","admin_id":"","alerts":true}'))
+    sec = json.loads(get_setting(conn, "security_json", '{"twofa_enabled":false,"login_alerts":true,"master_hash":""}'))
     return {
         "domain": get_setting(conn, "domain", "localhost"),
         "panel_port": int(get_setting(conn, "panel_port", "8443")),
@@ -261,6 +262,11 @@ def build_cfg_dict(conn: sqlite3.Connection) -> dict:
         "ws_path": "/alyan",
         "banner": get_setting(conn, "banner", ""),
         "bot": bot,
+        "security": {
+            "twofa_enabled": bool(sec.get("twofa_enabled", False)),
+            "login_alerts": bool(sec.get("login_alerts", True)),
+            "has_master": bool(sec.get("master_hash")),
+        },
     }
 
 
@@ -1362,7 +1368,7 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
             add_audit(conn, uname, "password_change", f"user={actual_user}", ip)
 
     # Global server mutations require Super Admin
-    server_keys = {"domain", "panel_port", "ssl_renew", "banner", "bot", "maint"}
+    server_keys = {"domain", "panel_port", "ssl_renew", "banner", "bot", "security", "maint"}
     if any(k in payload for k in server_keys) and not is_super:
         raise PermissionError("Only Super Admins may modify global server settings")
 
@@ -1409,6 +1415,27 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
             subprocess.run(["systemctl", "stop", "alyan-bot"], stderr=subprocess.DEVNULL)
             subprocess.run(["systemctl", "disable", "alyan-bot"], stderr=subprocess.DEVNULL)
         add_audit(conn, uname, "bot_config", f"enabled={bool(bot.get('enabled'))}", ip)
+
+    if isinstance(payload.get("security"), dict):
+        sec_in = payload["security"]
+        sec = json.loads(get_setting(conn, "security_json", '{"twofa_enabled":false,"login_alerts":true,"master_hash":""}'))
+        if "login_alerts" in sec_in:
+            sec["login_alerts"] = bool(sec_in["login_alerts"])
+        if sec_in.get("master_password"):
+            mp = str(sec_in["master_password"])
+            if len(mp) < 6:
+                raise ValueError("Master password must be at least 6 characters")
+            sec["master_hash"] = hash_password(mp)
+        if "twofa_enabled" in sec_in:
+            want_2fa = bool(sec_in["twofa_enabled"])
+            if want_2fa:
+                bot = json.loads(get_setting(conn, "bot_json", "{}"))
+                has_bot = bool(bot.get("enabled") and bot.get("token") and bot.get("admin_id"))
+                if not has_bot and not sec.get("master_hash"):
+                    raise ValueError("Enable Telegram Bot or set a Master Password before turning on 2FA")
+            sec["twofa_enabled"] = want_2fa
+        set_setting(conn, "security_json", json.dumps(sec))
+        add_audit(conn, uname, "security_update", f"2fa={bool(sec.get('twofa_enabled'))} alerts={bool(sec.get('login_alerts'))}", ip)
 
     if payload.get("maint") == "fix_ws_ssl_stack":
         conn.execute("DELETE FROM settings WHERE key IN ('qos_json', 'speedtest_json')")
@@ -1530,6 +1557,30 @@ def init_system(conn: sqlite3.Connection, domain: str, panel_port: int, iface: s
 
 
 # ─── Admin Authentication, RBAC & Activity List ──────────────────────────────
+def verify_master_password(conn: sqlite3.Connection, password: str, ip: str = "local") -> dict:
+    sec = json.loads(get_setting(conn, "security_json", "{}"))
+    mhash = sec.get("master_hash") or ""
+    if not mhash or not verify_password(password or "", mhash):
+        raise PermissionError("Invalid Master Password")
+    add_audit(conn, "admin", "2fa_master_bypass", "Authenticated using Master Recovery Password", ip)
+    conn.commit()
+    return {"ok": True}
+
+
+def twofa_decide(nonce: str, decision: str) -> dict:
+    n = re.sub(r"[^A-Za-z0-9_-]", "", (nonce or "").strip())
+    if not n or len(n) < 8:
+        raise ValueError("Invalid 2FA request ID")
+    dec = "approve" if decision == "approve" else "reject"
+    d = Path("/run/alyan-2fa")
+    d.mkdir(parents=True, exist_ok=True)
+    os.chmod(d, 0o755)
+    f = d / f"{n}.json"
+    f.write_text(json.dumps({"decision": dec, "ts": int(time.time())}), encoding="utf-8")
+    os.chmod(f, 0o644)
+    return {"ok": True, "decision": dec}
+
+
 def admin_login(conn: sqlite3.Connection, username: str, password: str, ip: str = "local") -> dict:
     u = (username or "").strip()
     row = conn.execute("SELECT * FROM admins WHERE LOWER(username) = LOWER(?)", (u,)).fetchone()
@@ -1916,6 +1967,13 @@ def main():
     p_sub = sub.add_parser("sub-lookup")
     p_sub.add_argument("--token", required=True)
 
+    p_vm = sub.add_parser("verify-master")
+    p_vm.add_argument("--password", required=True)
+
+    p_2fa = sub.add_parser("2fa-decide")
+    p_2fa.add_argument("--nonce", required=True)
+    p_2fa.add_argument("--decision", choices=["approve", "reject"], required=True)
+
     args = parser.parse_args()
 
     if args.cmd == "get-initial-pass":
@@ -1987,6 +2045,10 @@ def main():
             out = audit_list(conn, actor_info)
         elif args.cmd == "sub-lookup":
             out = sub_lookup(conn, args.token)
+        elif args.cmd == "verify-master":
+            out = verify_master_password(conn, args.password, ip=cip)
+        elif args.cmd == "2fa-decide":
+            out = twofa_decide(args.nonce, args.decision)
         else:
             raise ValueError(f"Unhandled subcommand: {args.cmd}")
 

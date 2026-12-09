@@ -31,6 +31,30 @@
       <p class="login-err" id="loginErr"></p>
       <p class="tiny dim center" id="loginFoot">secure session · rate-limited</p>
     </form>
+
+    <form class="login-card" id="twofaForm" autocomplete="off" hidden>
+      <div class="login-logo">
+        <svg viewBox="0 0 64 64" class="flame-svg big"><use href="#flame" /></svg>
+        <span class="login-ring"></span>
+      </div>
+      <h1 class="brand-xl"><span>2FA</span> SECURITY</h1>
+      <p class="muted center" id="twofaHint">Enter the 6-digit OTP sent to Telegram, or tap Approve in your Bot.</p>
+      <div id="otpWrap">
+        <label class="field"><span>6-Digit Telegram OTP</span>
+          <input name="otp" id="twofaOtp" inputmode="numeric" maxlength="6" placeholder="123456" class="mono center" style="letter-spacing:0.25em;font-size:16px" /></label>
+      </div>
+      <div id="masterWrap" hidden>
+        <label class="field"><span>Master Recovery Password</span>
+          <input name="master_password" id="twofaMaster" type="password" autocomplete="new-password" placeholder="Enter emergency master password" /></label>
+      </div>
+      <button class="btn btn-flame wide" type="submit" id="twofaSubmit"><span>Verify &amp; Sign In</span></button>
+      <div style="display:flex;gap:8px;justify-content:space-between">
+        <button type="button" class="btn sm" id="twofaToggleMode" style="flex:1">Use Master Password</button>
+        <button type="button" class="btn sm" id="twofaBack">Back</button>
+      </div>
+      <p class="login-err" id="twofaErr"></p>
+      <p class="tiny dim center" id="twofaPollNote">Waiting for Telegram approval or OTP…</p>
+    </form>
   </section>
 
   <!-- ═════════════ APP SHELL (LEFT FIRE SIDEBAR + MAIN STAGE) ═════════════ -->
@@ -124,6 +148,6 @@
     </defs>
   </svg>
 
-  <script src="app.js?v=3.8"></script>
+  <script src="app.js?v=3.9"></script>
 </body>
 </html>

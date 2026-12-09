@@ -454,6 +454,14 @@ async def handle_callback(client: httpx.AsyncClient, token: str, chat_id: int, c
         await send_msg(client, token, chat_id, "🗑 Deleted Xray client.", main_menu_kb())
         return
 
+    if data.startswith("2fa_ok:") or data.startswith("2fa_no:"):
+        decision = "approve" if data.startswith("2fa_ok:") else "reject"
+        nonce = data.split(":", 1)[1]
+        await ctl(["2fa-decide", "--nonce", nonce, "--decision", decision])
+        msg_txt = "✅ <b>Webpanel login approved!</b>" if decision == "approve" else "🚫 <b>Webpanel login rejected!</b>"
+        await send_msg(client, token, chat_id, msg_txt, main_menu_kb())
+        return
+
     if data == "menu:restart":
         kb = {
             "inline_keyboard": [
