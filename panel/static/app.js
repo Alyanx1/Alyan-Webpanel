@@ -2005,6 +2005,7 @@
       ? allSshUsers
       : [{ username: 'Alyan', status: 'active', used_bytes: 1245184000, gb_limit: 50, ip_limit: 2, online: 1, expiry: daysFromNow(29), trial_exp: 0, dynamic_banner: true }];
     const selectedDynSet = new Set(allSshUsers.filter(u => u.dynamic_banner).map(u => u.username));
+    const defaultPrevIdx = Math.max(0, sshPreviewUsers.findIndex(u => selectedDynSet.has(u.username) || u.dynamic_banner));
     const dynOnInit = cfg.banner_dynamic !== false;
     const staticBannerInit = cfg.banner_static || OLD_STATIC_BANNER_DEFAULT;
     setBayHead(
@@ -2123,7 +2124,7 @@
               <div class="row2">
                 <label class="field"><span>Preview User</span>
                   <select id="bnUserSel">
-                    ${sshPreviewUsers.map((u, idx) => `<option value="${idx}">${esc(u.username)} (${u.gb_limit > 0 ? fmtBytes(Math.max(0, u.gb_limit * 1073741824 - (u.used_bytes || 0))) : 'Unlim'})</option>`).join('')}
+                    ${sshPreviewUsers.map((u, idx) => `<option value="${idx}" ${idx === defaultPrevIdx ? 'selected' : ''}>${esc(u.username)} (${u.gb_limit > 0 ? fmtBytes(Math.max(0, u.gb_limit * 1073741824 - (u.used_bytes || 0))) : 'Unlim'})</option>`).join('')}
                   </select>
                 </label>
                 <label class="field"><span>App View</span>
@@ -2214,17 +2215,19 @@
     };
     const updateBannerPreview = () => {
       if (!bnEd) return;
-      const uObj = sshPreviewUsers[+(bnUserSel ? bnUserSel.value : 0)] || sshPreviewUsers[0];
+      const uObj = sshPreviewUsers[+(bnUserSel ? bnUserSel.value : defaultPrevIdx)] || sshPreviewUsers[0];
       const dyn = bnDynBtn ? bnDynBtn.dataset.val === '1' : dynOnInit;
       const selSet = new Set(getSelectedBannerUsers());
-      const userHasDyn = dyn && (allSshUsers.length ? selSet.has(uObj.username) : Boolean(uObj.dynamic_banner));
-      const tpl = userHasDyn ? bnEd.value : ((bnStaticEd && bnStaticEd.value) || OLD_STATIC_BANNER_DEFAULT);
-      const html = renderBannerPreviewHtml(tpl, bannerVarsForAccount(uObj, cfg), userHasDyn);
+      const userChecked = allSshUsers.length ? selSet.has(uObj.username) : Boolean(uObj.dynamic_banner);
+      const tpl = dyn ? bnEd.value : ((bnStaticEd && bnStaticEd.value) || OLD_STATIC_BANNER_DEFAULT);
+      const html = renderBannerPreviewHtml(tpl, bannerVarsForAccount(uObj, cfg), dyn);
       if ($('#bnPreviewDt')) $('#bnPreviewDt').innerHTML = html;
       if ($('#bnPreviewHc')) $('#bnPreviewHc').innerHTML = html;
       if (bnPreviewBadge) {
-        bnPreviewBadge.textContent = userHasDyn ? 'DYNAMIC USER' : 'OLD STATIC BANNER';
-        bnPreviewBadge.classList.toggle('old', !userHasDyn);
+        bnPreviewBadge.textContent = !dyn
+          ? 'OLD STATIC BANNER'
+          : (userChecked ? 'SELECTED · DYNAMIC' : 'DYNAMIC PREVIEW');
+        bnPreviewBadge.classList.toggle('old', !dyn);
       }
     };
     if (bnEd) {
@@ -2324,7 +2327,7 @@
         const fd = Object.fromEntries(new FormData(e.target).entries());
         const dyn = bnDynBtn ? bnDynBtn.dataset.val === '1' : true;
         const selectedUsers = getSelectedBannerUsers();
-        await api('/settings', {
+        const r = await api('/settings', {
           method: 'POST',
           body: {
             banner: fd.banner,
@@ -2333,6 +2336,7 @@
             banner_dynamic_users: selectedUsers
           }
         });
+        if (r && r.cfg) STATE.cfg = r.cfg;
         toast(dyn ? `Dynamic banner applied to ${selectedUsers.length} user(s); others use Old Static Banner` : 'Old Static SSH banner applied for all users');
       };
       $('#pwForm').onsubmit = async (e) => {
