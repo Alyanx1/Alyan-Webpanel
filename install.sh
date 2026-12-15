@@ -226,11 +226,11 @@ p = '/usr/sbin/dropbear'
 try:
     with open(p, 'rb') as f:
         data = f.read()
-    new_b = b'SSH-2.0-ALYAN_Server'
+    new_b = b'SSH-2.0-Alyan_Server'
     def repl(m):
         old_b = m.group(0)
         return new_b + b'\x00' * (len(old_b) - len(new_b)) if len(new_b) <= len(old_b) else old_b
-    patched, count = re.subn(rb'SSH-2.0-dropbear_[^\r\n\x00]+', repl, data)
+    patched, count = re.subn(rb'SSH-2\.0-(?:dropbear_[^\r\n\x00]+|ALYAN_Server)', repl, data)
     if count > 0:
         with open('/tmp/dropbear.tmp', 'wb') as f_out:
             f_out.write(patched)
@@ -341,11 +341,11 @@ p = '/usr/sbin/dropbear'
 try:
     with open(p, 'rb') as f:
         data = f.read()
-    new_b = b'SSH-2.0-ALYAN_Server'
+    new_b = b'SSH-2.0-Alyan_Server'
     def repl(m):
         old_b = m.group(0)
         return new_b + b'\x00' * (len(old_b) - len(new_b)) if len(new_b) <= len(old_b) else old_b
-    patched, count = re.subn(rb'SSH-2.0-dropbear_[^\r\n\x00]+', repl, data)
+    patched, count = re.subn(rb'SSH-2\.0-(?:dropbear_[^\r\n\x00]+|ALYAN_Server)', repl, data)
     if count > 0:
         with open('/tmp/dropbear.tmp', 'wb') as f_out:
             f_out.write(patched)

@@ -15,9 +15,14 @@ from pathlib import Path
 
 ETC_DIR = Path("/etc/alyan")
 BANNER_FILE = ETC_DIR / "banner.txt"
+BANNER_STATIC_FILE = ETC_DIR / "banner-static.txt"
 SSHD_BANNERS_CONF = ETC_DIR / "sshd-banners.conf"
 SSHD_PERF_CONF = Path("/etc/ssh/sshd_config.d/98-alyan-perf.conf")
 SSHD_MAIN_CONF = Path("/etc/ssh/sshd_config")
+ALYAN_SSHD_SRC = Path("/usr/sbin/sshd")
+ALYAN_SSHD_BIN = Path("/usr/local/sbin/alyan-sshd")
+ALYAN_SSHD_CONF = ETC_DIR / "alyan_sshd_config"
+ALYAN_SSHD_UNIT = Path("/etc/systemd/system/alyan-sshd.service")
 TUNNEL_SHELL = Path("/usr/local/bin/alyan-tunnel-shell")
 RUN_BANNER_DIR = Path("/run/alyan-banners")
 BANNER_MODE_FILE = Path("/run/alyan-banner-mode")
@@ -217,8 +222,55 @@ def render_fallback_banner(template: str, server_domain: str, server_loc: str) -
     return txt
 
 
+def patch_dropbear_ident() -> bool:
+    """Brand Dropbear binary to emit exact SSH-2.0-Alyan_Server identification."""
+    db_path = Path("/usr/sbin/dropbear")
+    if not db_path.exists():
+        return False
+    try:
+        raw = db_path.read_bytes()
+        target = b"SSH-2.0-Alyan_Server"
+        def _repl(m):
+            old = m.group(0)
+            return target + b"\x00" * (len(old) - len(target)) if len(target) <= len(old) else old
+        patched, cnt = re.subn(rb"SSH-2\.0-(?:dropbear_[^\r\n\x00]+|ALYAN_Server)", _repl, raw)
+        if cnt > 0 and patched != raw:
+            tmp = db_path.with_suffix(".tmp")
+            tmp.write_bytes(patched)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, db_path)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def ensure_patched_alyan_sshd() -> bool:
+    """Create dedicated /usr/local/sbin/alyan-sshd emitting pure SSH-2.0-Alyan_Server."""
+    if not ALYAN_SSHD_SRC.exists():
+        return False
+    src_raw = ALYAN_SSHD_SRC.read_bytes()
+    brand = b"Alyan_Server"
+    def _repl(m):
+        old = m.group(0)
+        return brand + b"\x00" * (len(old) - len(brand)) if len(brand) <= len(old) else old
+    patched, _ = re.subn(rb"OpenSSH_\d+\.[0-9A-Za-z._-]+(?: [^\r\n\x00]+)?(?=\x00)", _repl, src_raw)
+    if ALYAN_SSHD_BIN.exists():
+        try:
+            if ALYAN_SSHD_BIN.read_bytes() == patched:
+                return False
+        except Exception:
+            pass
+    ALYAN_SSHD_BIN.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ALYAN_SSHD_BIN.with_suffix(".tmp")
+    tmp.write_bytes(patched)
+    os.chmod(tmp, 0o755)
+    os.replace(tmp, ALYAN_SSHD_BIN)
+    return True
+
+
 def ensure_openssh_banner_infra() -> bool:
-    """Install high-concurrency sshd tuning & bottom Include for per-user Match blocks."""
+    """Install high-concurrency sshd + dedicated alyan-sshd (127.0.0.1:2222) + Match User blocks."""
     changed = False
     _write_if_changed(
         TMPFILES_CONF,
@@ -227,6 +279,11 @@ def ensure_openssh_banner_infra() -> bool:
     )
     RUN_BANNER_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(RUN_BANNER_DIR, 0o755)
+
+    patch_dropbear_ident()
+    bin_changed = ensure_patched_alyan_sshd()
+    if bin_changed:
+        changed = True
 
     perf_cfg = (
         "# Managed by Alyan Webpanel — OpenSSH Wire-Speed Tunnel Tuning\n"
@@ -240,16 +297,12 @@ def ensure_openssh_banner_infra() -> bool:
         "TCPKeepAlive yes\n"
         "ClientAliveInterval 60\n"
         "ClientAliveCountMax 3\n"
-        "VersionAddendum ALYAN_Server\n"
     )
     if _write_if_changed(SSHD_PERF_CONF, perf_cfg, 0o644):
         changed = True
 
     if SSHD_MAIN_CONF.exists():
         raw = SSHD_MAIN_CONF.read_text(encoding="utf-8", errors="ignore")
-        # Strip any prior Banner / sshd-banners.conf lines so they live ONLY at the
-        # very bottom (after all global keywords like UsePAM/Subsystem, preventing
-        # OpenSSH "Directive not allowed within a Match block" errors).
         cleaned_lines = [
             ln for ln in raw.splitlines()
             if not re.match(r"^\s*#?\s*Banner\s+", ln)
@@ -257,7 +310,7 @@ def ensure_openssh_banner_infra() -> bool:
         ]
         desired = (
             "\n".join(cleaned_lines).rstrip()
-            + "\nBanner /etc/alyan/banner.txt\nInclude /etc/alyan/sshd-banners.conf\n"
+            + "\nBanner /etc/alyan/banner-static.txt\nInclude /etc/alyan/sshd-banners.conf\n"
         )
         if raw != desired:
             backup = Path("/etc/ssh/sshd_config.alyan-bak")
@@ -265,6 +318,67 @@ def ensure_openssh_banner_infra() -> bool:
                 backup.write_text(raw, encoding="utf-8")
             SSHD_MAIN_CONF.write_text(desired, encoding="utf-8")
             changed = True
+
+    # Dedicated local tunnel OpenSSH instance (127.0.0.1:2222 -> pure SSH-2.0-Alyan_Server)
+    host_keys = [
+        k for k in (
+            "/etc/ssh/ssh_host_ed25519_key",
+            "/etc/ssh/ssh_host_ecdsa_key",
+            "/etc/ssh/ssh_host_rsa_key",
+        )
+        if Path(k).exists()
+    ]
+    hk_lines = "\n".join(f"HostKey {k}" for k in host_keys)
+    alyan_sshd_cfg = (
+        "# Auto-generated by Alyan Webpanel — Dedicated Tunnel OpenSSH (SSH-2.0-Alyan_Server)\n"
+        "Port 2222\n"
+        "ListenAddress 127.0.0.1\n"
+        f"{hk_lines}\n"
+        "PermitRootLogin no\n"
+        "UsePAM yes\n"
+        "PasswordAuthentication yes\n"
+        "KbdInteractiveAuthentication no\n"
+        "AllowTcpForwarding yes\n"
+        "PermitTunnel yes\n"
+        "X11Forwarding no\n"
+        "MaxStartups 500:30:1000\n"
+        "MaxSessions 200\n"
+        "Compression no\n"
+        "UseDNS no\n"
+        "GSSAPIAuthentication no\n"
+        "TCPKeepAlive yes\n"
+        "ClientAliveInterval 60\n"
+        "ClientAliveCountMax 3\n"
+        "PrintMotd no\n"
+        "PrintLastLog no\n"
+        "Banner /etc/alyan/banner-static.txt\n"
+        "Include /etc/alyan/sshd-banners.conf\n"
+    )
+    if _write_if_changed(ALYAN_SSHD_CONF, alyan_sshd_cfg, 0o644):
+        changed = True
+
+    unit_txt = (
+        "[Unit]\n"
+        "Description=Alyan Dedicated Tunnel SSHD (SSH-2.0-Alyan_Server + Per-User Banners)\n"
+        "After=network.target ssh.service\n"
+        "\n"
+        "[Service]\n"
+        "ExecStartPre=/usr/local/sbin/alyan-sshd -t -f /etc/alyan/alyan_sshd_config\n"
+        "ExecStart=/usr/local/sbin/alyan-sshd -D -f /etc/alyan/alyan_sshd_config\n"
+        "ExecReload=/bin/kill -HUP $MAINPID\n"
+        "Restart=always\n"
+        "RestartSec=1\n"
+        "LimitNOFILE=1048576\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+    unit_changed = _write_if_changed(ALYAN_SSHD_UNIT, unit_txt, 0o644)
+    if unit_changed:
+        changed = True
+        subprocess.run(["systemctl", "daemon-reload"], stderr=subprocess.DEVNULL)
+        subprocess.run(["systemctl", "enable", "alyan-sshd"], stderr=subprocess.DEVNULL)
+
     return changed
 
 
@@ -276,47 +390,54 @@ def sync_dynamic_banners(
     reload_sshd_on_change: bool = True,
 ) -> None:
     """
-    Sync /etc/alyan/banner.txt, /run/alyan-banner-mode, /run/alyan-banners/<user>.txt,
-    and optionally /etc/alyan/sshd-banners.conf.
-    Safe & zero-reload for routine data/time/device updates.
+    Sync:
+      - /etc/alyan/banner-static.txt & /etc/alyan/banner.txt (old/static fallback banner)
+      - /run/alyan-banners/<user>.txt (only for selected users when dynamic mode is ON)
+      - /run/alyan-banner-mode ('dynamic' if enabled and >=1 user selected, else 'static')
+      - /etc/alyan/sshd-banners.conf (Match User blocks ONLY for selected dynamic users)
     """
     global _LAST_FALLBACK_TEXT, _LAST_MODE
 
     ETC_DIR.mkdir(parents=True, exist_ok=True)
     RUN_BANNER_DIR.mkdir(parents=True, exist_ok=True)
 
-    template = settings_map.get("banner", "")
+    template = settings_map.get("banner") or DEFAULT_DYNAMIC_BANNER
+    static_tpl = settings_map.get("banner_static") or OLD_STATIC_DEFAULT_BANNER
     dynamic_enabled = str(settings_map.get("banner_dynamic", "1")).strip() != "0"
     server_domain = str(settings_map.get("domain", "localhost") or "localhost")
     server_loc = str(settings_map.get("location", "Cloud Edge") or "Cloud Edge")
 
-    mode_val = "dynamic" if dynamic_enabled else "static"
-    if _LAST_MODE != mode_val or not BANNER_MODE_FILE.exists():
-        _write_if_changed(BANNER_MODE_FILE, mode_val + "\n", 0o644)
-        _LAST_MODE = mode_val
-
-    fallback_txt = render_fallback_banner(template, server_domain, server_loc)
-    if _LAST_FALLBACK_TEXT != fallback_txt or not BANNER_FILE.exists():
-        _write_if_changed(BANNER_FILE, fallback_txt, 0o644)
-        _LAST_FALLBACK_TEXT = fallback_txt
+    static_txt = str(static_tpl).replace("\r\n", "\n")
+    if _LAST_FALLBACK_TEXT != static_txt or not BANNER_STATIC_FILE.exists() or not BANNER_FILE.exists():
+        _write_if_changed(BANNER_STATIC_FILE, static_txt, 0o644)
+        _write_if_changed(BANNER_FILE, static_txt, 0o644)
+        _LAST_FALLBACK_TEXT = static_txt
 
     valid_usernames: set[str] = set()
     live_map = ssh_live or {}
     if dynamic_enabled:
         for row in rows:
-            uname = str(dict(row).get("username") or "").strip()
+            rd = dict(row)
+            uname = str(rd.get("username") or "").strip()
             if not uname or not re.match(r"^[A-Za-z0-9_-]{1,32}$", uname):
+                continue
+            if not int(rd.get("dynamic_banner") or 0):
                 continue
             valid_usernames.add(uname)
             online = int((live_map.get(uname) or {}).get("online", 0))
             rendered = render_banner_for_user(
-                template, row, online, server_domain, server_loc, dynamic_enabled=True
+                template, rd, online, server_domain, server_loc, dynamic_enabled=True
             )
             if _LAST_USER_BANNERS.get(uname) != rendered or not (RUN_BANNER_DIR / f"{uname}.txt").exists():
                 _write_if_changed(RUN_BANNER_DIR / f"{uname}.txt", rendered, 0o644)
                 _LAST_USER_BANNERS[uname] = rendered
 
-    # Remove stale files for deleted users or disabled dynamic mode
+    mode_val = "dynamic" if (dynamic_enabled and bool(valid_usernames)) else "static"
+    if _LAST_MODE != mode_val or not BANNER_MODE_FILE.exists():
+        _write_if_changed(BANNER_MODE_FILE, mode_val + "\n", 0o644)
+        _LAST_MODE = mode_val
+
+    # Remove stale files for deleted/unselected users or disabled dynamic mode
     try:
         for p in RUN_BANNER_DIR.glob("*.txt"):
             if p.stem not in valid_usernames:
@@ -336,11 +457,28 @@ def sync_dynamic_banners(
                 lines.append(f"    Banner {RUN_BANNER_DIR / f'{uname}.txt'}")
             conf_txt = "\n".join(lines) + "\n"
         else:
-            conf_txt = "# Dynamic per-user SSH banners disabled (using global /etc/alyan/banner.txt)\n"
+            conf_txt = "# Dynamic per-user SSH banners disabled or 0 users selected (using static banner)\n"
 
         conf_changed = _write_if_changed(SSHD_BANNERS_CONF, conf_txt, 0o644)
-        if reload_sshd_on_change and (infra_changed or conf_changed):
+        need_ensure_running = (
+            mode_val == "dynamic"
+            and ALYAN_SSHD_BIN.exists()
+            and ALYAN_SSHD_CONF.exists()
+            and subprocess.run(["systemctl", "is-active", "--quiet", "alyan-sshd"]).returncode != 0
+        )
+        if reload_sshd_on_change and (infra_changed or conf_changed or need_ensure_running):
             test = subprocess.run(["sshd", "-t"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if test.returncode == 0:
                 subprocess.run(["systemctl", "reload", "ssh"], stderr=subprocess.DEVNULL)
                 subprocess.run(["systemctl", "reload", "sshd"], stderr=subprocess.DEVNULL)
+            if ALYAN_SSHD_BIN.exists() and ALYAN_SSHD_CONF.exists():
+                t2 = subprocess.run(
+                    [str(ALYAN_SSHD_BIN), "-t", "-f", str(ALYAN_SSHD_CONF)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if t2.returncode == 0:
+                    if subprocess.run(["systemctl", "is-active", "--quiet", "alyan-sshd"]).returncode == 0 and not infra_changed:
+                        subprocess.run(["systemctl", "reload", "alyan-sshd"], stderr=subprocess.DEVNULL)
+                    else:
+                        subprocess.run(["systemctl", "restart", "alyan-sshd"], stderr=subprocess.DEVNULL)

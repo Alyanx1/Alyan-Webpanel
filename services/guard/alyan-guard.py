@@ -355,7 +355,7 @@ def query_haproxy_sessions() -> dict[str, str]:
             lports = [
                 m.group(1)
                 for m in re.finditer(r"127\.0\.0\.1:(\d+)", blk)
-                if m.group(1) not in ("109", "143", "22", "2095", "4443", "8880", "8884", "8443")
+                if m.group(1) not in ("109", "143", "22", "2222", "2095", "4443", "8880", "8884", "8443")
             ]
             src_port = src_tok.rsplit(":", 1)[-1] if ":" in src_tok else ""
             c_ip = clean_public_ip(src_tok)
@@ -394,6 +394,7 @@ def refresh_ssh_auth_cache():
                 "-u", "dropbear",
                 "-u", "ssh",
                 "-u", "sshd",
+                "-u", "alyan-sshd",
                 "--since", "1 hour ago",
                 "-n", "200",
                 "--no-pager",
@@ -497,7 +498,7 @@ def scan_ssh_sessions(managed_users: set[str], hap_loop_ips: dict[str, str]):
             continue
         local_addr, peer_addr = cols[3], cols[4]
         lport = local_addr.rsplit(":", 1)[-1]
-        if lport not in ("109", "143", "22"):
+        if lport not in ("109", "143", "22", "2222"):
             continue
 
         peer_ip_raw, peer_port = peer_addr.rsplit(":", 1)

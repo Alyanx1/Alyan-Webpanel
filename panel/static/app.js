@@ -590,13 +590,14 @@
       uptime: '6d 19h 42m',
       ws_path: '/alyan',
       banner: '<font color="#ff5a00">━━━━━━━━━━━━━━━━━━━━━━</font><br>\n<font color="#ff2d2d">🔥 <b>ALYAN FLAME NETWORK</b> 🔥</font><br>\n<font color="#ffc400">👑 <b>PREMIUM HIGH-SPEED SERVER</b> 👑</font><br>\n<font color="#ff5a00">━━━━━━━━━━━━━━━━━━━━━━</font><br>\n<font color="#a8a2b0">👤 Account :</font> <font color="#ffffff"><b>{{USERNAME}}</b></font> <font color="#22c55e">[{{STATUS}}]</font><br>\n<font color="#a8a2b0">📦 Data Left :</font> <font color="#ffc400"><b>{{DATA_LEFT}}</b></font> <font color="#6e6977">(Used: {{DATA_USED}})</font><br>\n<font color="#a8a2b0">⏳ Remaining :</font> <font color="#22c55e"><b>{{TIME_LEFT}}</b></font><br>\n<font color="#a8a2b0">📅 Expiry :</font> <font color="#38bdf8">{{EXPIRY_DATE}}</font><br>\n<font color="#a8a2b0">📱 Devices :</font> <font color="#ff7a00"><b>{{DEVICES}}</b></font><br>\n<font color="#a8a2b0">🌍 Location :</font> <font color="#ffffff">{{SERVER_LOC}}</font><br>\n<font color="#ff5a00">─────── ⚠️ RULES ⚠️ ───────</font><br>\n<font color="#ff4d4d">🚫 No Torrent · No DDoS · No Carding</font><br>\n<font color="#ff4d4d">🚫 Max Device Limit Strictly Enforced</font><br>\n<font color="#ff5a00">━━━━━━━━━━━━━━━━━━━━━━</font>',
+      banner_static: "<font color='#ff2d2d'><b>⚡ ALYAN FLAME NETWORK ⚡</b></font><br><font color='#ffb000'>Ultra-Low Latency SSH · WS (/alyan) · TLS 1.3</font><br><font color='#9a94a6'>No Torrent · No Spam · Multi-Login Monitored</font>",
       banner_dynamic: true,
       bot: { enabled: true, token: '781204****:AAH9f_alyan_bot_secret', admin_id: '591031001', alerts: true }
     },
     ssh: [
-      { username: 'Alyan', password: '1234', used_bytes: 19864223744, gb_limit: 50, ip_limit: 2, online: 2, ips: ['59.103.100.171', '39.42.88.19'], expiry: daysFromNow(29), status: 'active', owner: 'admin' },
-      { username: 'Basit', password: '5678', used_bytes: 227960422, gb_limit: 0, ip_limit: 0, online: 0, ips: [], expiry: daysFromNow(29), status: 'active', owner: 'admin' },
-      { username: 'ZainGaming', password: '9900', used_bytes: 8412009100, gb_limit: 20, ip_limit: 1, online: 1, ips: ['119.160.64.11'], expiry: daysFromNow(14), status: 'active', owner: 'reseller1' }
+      { username: 'Alyan', password: '1234', used_bytes: 19864223744, gb_limit: 50, ip_limit: 2, online: 2, ips: ['59.103.100.171', '39.42.88.19'], expiry: daysFromNow(29), status: 'active', owner: 'admin', dynamic_banner: true },
+      { username: 'Basit', password: '5678', used_bytes: 227960422, gb_limit: 0, ip_limit: 0, online: 0, ips: [], expiry: daysFromNow(29), status: 'active', owner: 'admin', dynamic_banner: false },
+      { username: 'ZainGaming', password: '9900', used_bytes: 8412009100, gb_limit: 20, ip_limit: 1, online: 1, ips: ['119.160.64.11'], expiry: daysFromNow(14), status: 'active', owner: 'reseller1', dynamic_banner: false }
     ],
     xray: [
       { username: 'AlyanVIP', proto: 'vless', uuid: '6fc812d1-2561-4b9e-9a44-89ef210a44c1', used_bytes: 1868310937, gb_limit: 100, ip_limit: 3, online: 1, ips: ['59.103.100.171'], expiry: daysFromNow(29), status: 'active', owner: 'admin' },
@@ -1882,6 +1883,12 @@
     }, 1000);
   }
 
+  const OLD_STATIC_BANNER_DEFAULT = [
+    "<font color='#ff2d2d'><b>⚡ ALYAN FLAME NETWORK ⚡</b></font><br>",
+    "<font color='#ffb000'>Ultra-Low Latency SSH · WS (/alyan) · TLS 1.3</font><br>",
+    "<font color='#9a94a6'>No Torrent · No Spam · Multi-Login Monitored</font>"
+  ].join('');
+
   const BANNER_PRESETS = {
     flame_vip: [
       '<font color="#ff5a00">━━━━━━━━━━━━━━━━━━━━━━</font><br>',
@@ -1993,10 +2000,13 @@
     ]);
     STATE.cfg = cfg; syncHud();
     const isViewer = STATE.me && STATE.me.role === 'viewer';
-    const sshPreviewUsers = (sshRes && Array.isArray(sshRes.items) && sshRes.items.length)
-      ? sshRes.items.slice(0, 8)
-      : [{ username: 'Alyan', status: 'active', used_bytes: 1245184000, gb_limit: 50, ip_limit: 2, online: 1, expiry: daysFromNow(29), trial_exp: 0 }];
+    const allSshUsers = (sshRes && Array.isArray(sshRes.items)) ? sshRes.items : [];
+    const sshPreviewUsers = allSshUsers.length
+      ? allSshUsers
+      : [{ username: 'Alyan', status: 'active', used_bytes: 1245184000, gb_limit: 50, ip_limit: 2, online: 1, expiry: daysFromNow(29), trial_exp: 0, dynamic_banner: true }];
+    const selectedDynSet = new Set(allSshUsers.filter(u => u.dynamic_banner).map(u => u.username));
     const dynOnInit = cfg.banner_dynamic !== false;
+    const staticBannerInit = cfg.banner_static || OLD_STATIC_BANNER_DEFAULT;
     setBayHead(
       'SYSTEM CONFIGURATION',
       'Settings',
@@ -2045,8 +2055,8 @@
           <div class="mod-h">
             <h3>${ic('terminal')} Dynamic SSH Handshake Banner Studio</h3>
             <div class="chips">
-              <span class="pill ${dynOnInit ? 'lit' : ''}" id="dynBannerPill">${dynOnInit ? 'PER-USER DYNAMIC' : 'STATIC MODE'}</span>
-              ${isViewer ? '' : `<button type="button" id="togDynBanner" class="switch ${dynOnInit ? 'on' : ''}" data-val="${dynOnInit ? '1' : '0'}" title="Toggle Per-User Dynamic SSH Tags"></button>`}
+              <span class="pill ${dynOnInit ? 'lit' : ''}" id="dynBannerPill">${dynOnInit ? 'SELECTED USERS DYNAMIC' : 'STATIC MODE'}</span>
+              ${isViewer ? '' : `<button type="button" id="togDynBanner" class="switch ${dynOnInit ? 'on' : ''}" data-val="${dynOnInit ? '1' : '0'}" title="Toggle Selected-User Dynamic SSH Banners"></button>`}
             </div>
           </div>
           <form class="bn-studio" id="bannerForm" autocomplete="off">
@@ -2059,15 +2069,26 @@
                 <button type="button" class="bn-preset" data-preset="minimal_clean" ${isViewer ? 'disabled' : ''}><b>🛡️ Minimal Box</b><small>Compact &amp; Clean</small></button>
               </div>
 
-              <div class="bn-subhead"><span>2. Live Dynamic User Tags</span><small>Click to Insert</small></div>
-              <div class="bn-tags" id="bnTags">
-                ${['USERNAME','STATUS','DATA_LEFT','DATA_USED','DATA_LIMIT','TIME_LEFT','EXPIRY_DATE','DEVICES','SERVER_DOMAIN','SERVER_LOC'].map(t =>
-                  `<button type="button" class="bn-tag" data-tag="{{${t}}}" ${isViewer ? 'disabled' : ''}>{{${t}}}</button>`
-                ).join('')}
+              <div class="bn-subhead">
+                <span>2. Select Dynamic Banner Users</span>
+                <div class="chips">
+                  <small id="bnDynCount">${selectedDynSet.size} / ${allSshUsers.length} Selected</small>
+                  ${isViewer ? '' : `
+                  <button type="button" class="bn-mini-btn" id="bnSelAll">All</button>
+                  <button type="button" class="bn-mini-btn" id="bnSelNone">None</button>`}
+                </div>
+              </div>
+              <div class="bn-users" id="bnUsers">
+                ${allSshUsers.length
+                  ? allSshUsers.map(u => {
+                      const chk = selectedDynSet.has(u.username);
+                      return `<label class="bn-uchip ${chk ? 'on' : ''}"><input type="checkbox" value="${esc(u.username)}" ${chk ? 'checked' : ''} ${isViewer ? 'disabled' : ''}/><span>${esc(u.username)}</span></label>`;
+                    }).join('')
+                  : '<small class="muted">Create an SSH user first — unselected users receive the Old Static Banner.</small>'}
               </div>
 
               <div class="bn-subhead">
-                <span>3. HTML / Text Banner Markup</span>
+                <span>3. Dynamic Banner HTML / Text Template</span>
                 <div class="bn-colors" id="bnColors">
                   <button type="button" class="bn-col" style="color:#ff3b1f" data-col="#ff3b1f" ${isViewer ? 'disabled' : ''}>Red</button>
                   <button type="button" class="bn-col" style="color:#ff7a00" data-col="#ff7a00" ${isViewer ? 'disabled' : ''}>Orange</button>
@@ -2077,8 +2098,17 @@
                 </div>
               </div>
               <label class="field">
-                <textarea class="bn-textarea" id="bannerEditor" name="banner" ${isViewer ? 'readonly disabled' : ''}>${esc(cfg.banner || '')}</textarea>
-                <small>Works on SSH-WS (:80/:443) &amp; OpenSSH (:22) with zero service restarts on user data/device changes.</small>
+                <textarea class="bn-textarea" id="bannerEditor" name="banner" ${isViewer ? 'readonly disabled' : ''}>${esc(cfg.banner || BANNER_PRESETS.flame_vip)}</textarea>
+                <small>Shown ONLY to checked users above when Dynamic Mode is ON · Pure SSH-2.0-Alyan_Server ident.</small>
+              </label>
+
+              <div class="bn-subhead">
+                <span>4. Old / Static Banner (Other Users &amp; Static Mode)</span>
+                ${isViewer ? '' : `<button type="button" class="bn-mini-btn" id="btnRestoreStaticBanner">Reset Old Default</button>`}
+              </div>
+              <label class="field">
+                <textarea class="bn-textarea-sm" id="bannerStaticEditor" name="banner_static" ${isViewer ? 'readonly disabled' : ''}>${esc(staticBannerInit)}</textarea>
+                <small>Unchecked users (and all users when Dynamic Mode is OFF) see this banner automatically.</small>
               </label>
 
               ${isViewer ? '' : `
@@ -2089,7 +2119,7 @@
             </div>
 
             <div class="bn-prev-col">
-              <div class="bn-subhead"><span>Live Client Preview</span><small>Real Account Simulation</small></div>
+              <div class="bn-subhead"><span>Live Client Preview</span><span class="bn-mode-badge" id="bnPreviewBadge">DYNAMIC USER</span></div>
               <div class="row2">
                 <label class="field"><span>Preview User</span>
                   <select id="bnUserSel">
@@ -2109,7 +2139,7 @@
                   <div class="bn-dt-top"><span>DarkTunnel</span><span class="bn-dt-badge">Connected</span></div>
                   <div class="bn-dt-log">
                     <div class="dim-ln">[16:49:18] Response: HTTP/1.1 101 Switching Protocols</div>
-                    <div class="srv-ln">[16:49:18] SSH-2.0-ALYAN_Server</div>
+                    <div class="srv-ln">[16:49:18] SSH-2.0-Alyan_Server</div>
                     <div class="dim-ln">[16:49:19] Server Message:</div>
                     <div class="bn-render" id="bnPreviewDt"></div>
                     <div class="ok-ln">[16:49:19] Connected · Wire-Speed BBR</div>
@@ -2166,17 +2196,36 @@
       </div>`;
 
     const bnEd = $('#bannerEditor');
+    const bnStaticEd = $('#bannerStaticEditor');
     const bnUserSel = $('#bnUserSel');
     const bnAppSel = $('#bnAppSel');
     const bnDynBtn = $('#togDynBanner');
     const bnDynPill = $('#dynBannerPill');
+    const bnPreviewBadge = $('#bnPreviewBadge');
+    const bnDynCount = $('#bnDynCount');
+    const getSelectedBannerUsers = () => $$('#bnUsers input[type="checkbox"]:checked').map(c => c.value);
+    const syncDynCount = () => {
+      const sel = getSelectedBannerUsers();
+      $$('#bnUsers .bn-uchip').forEach(lbl => {
+        const cb = $('input', lbl);
+        lbl.classList.toggle('on', Boolean(cb && cb.checked));
+      });
+      if (bnDynCount) bnDynCount.textContent = `${sel.length} / ${allSshUsers.length} Selected`;
+    };
     const updateBannerPreview = () => {
       if (!bnEd) return;
       const uObj = sshPreviewUsers[+(bnUserSel ? bnUserSel.value : 0)] || sshPreviewUsers[0];
       const dyn = bnDynBtn ? bnDynBtn.dataset.val === '1' : dynOnInit;
-      const html = renderBannerPreviewHtml(bnEd.value, bannerVarsForAccount(uObj, cfg), dyn);
+      const selSet = new Set(getSelectedBannerUsers());
+      const userHasDyn = dyn && (allSshUsers.length ? selSet.has(uObj.username) : Boolean(uObj.dynamic_banner));
+      const tpl = userHasDyn ? bnEd.value : ((bnStaticEd && bnStaticEd.value) || OLD_STATIC_BANNER_DEFAULT);
+      const html = renderBannerPreviewHtml(tpl, bannerVarsForAccount(uObj, cfg), userHasDyn);
       if ($('#bnPreviewDt')) $('#bnPreviewDt').innerHTML = html;
       if ($('#bnPreviewHc')) $('#bnPreviewHc').innerHTML = html;
+      if (bnPreviewBadge) {
+        bnPreviewBadge.textContent = userHasDyn ? 'DYNAMIC USER' : 'OLD STATIC BANNER';
+        bnPreviewBadge.classList.toggle('old', !userHasDyn);
+      }
     };
     if (bnEd) {
       if (bnUserSel) bnUserSel.addEventListener('change', updateBannerPreview);
@@ -2208,13 +2257,29 @@
       };
       if (bnEd) {
         bnEd.addEventListener('input', updateBannerPreview);
+        if (bnStaticEd) bnStaticEd.addEventListener('input', updateBannerPreview);
+        $$('#bnUsers input[type="checkbox"]').forEach(cb => {
+          cb.addEventListener('change', () => { syncDynCount(); updateBannerPreview(); });
+        });
+        if ($('#bnSelAll')) {
+          $('#bnSelAll').onclick = () => {
+            $$('#bnUsers input[type="checkbox"]').forEach(cb => { cb.checked = true; });
+            syncDynCount(); updateBannerPreview();
+          };
+        }
+        if ($('#bnSelNone')) {
+          $('#bnSelNone').onclick = () => {
+            $$('#bnUsers input[type="checkbox"]').forEach(cb => { cb.checked = false; });
+            syncDynCount(); updateBannerPreview();
+          };
+        }
         if (bnDynBtn) {
           bnDynBtn.onclick = () => {
             const nxt = bnDynBtn.dataset.val === '1' ? '0' : '1';
             bnDynBtn.dataset.val = nxt;
             bnDynBtn.classList.toggle('on', nxt === '1');
             if (bnDynPill) {
-              bnDynPill.textContent = nxt === '1' ? 'PER-USER DYNAMIC' : 'STATIC MODE';
+              bnDynPill.textContent = nxt === '1' ? 'SELECTED USERS DYNAMIC' : 'STATIC MODE';
               bnDynPill.classList.toggle('lit', nxt === '1');
             }
             updateBannerPreview();
@@ -2226,17 +2291,6 @@
             b.classList.add('on');
             const p = BANNER_PRESETS[b.dataset.preset];
             if (p) { bnEd.value = p; updateBannerPreview(); }
-          };
-        });
-        $$('#bnTags .bn-tag').forEach(b => {
-          b.onclick = () => {
-            const tag = b.dataset.tag || '';
-            const st = bnEd.selectionStart ?? bnEd.value.length;
-            const en = bnEd.selectionEnd ?? bnEd.value.length;
-            bnEd.value = bnEd.value.slice(0, st) + tag + bnEd.value.slice(en);
-            bnEd.focus();
-            bnEd.selectionStart = bnEd.selectionEnd = st + tag.length;
-            updateBannerPreview();
           };
         });
         $$('#bnColors .bn-col').forEach(b => {
@@ -2258,13 +2312,28 @@
             updateBannerPreview();
           };
         }
+        if ($('#btnRestoreStaticBanner')) {
+          $('#btnRestoreStaticBanner').onclick = () => {
+            if (bnStaticEd) bnStaticEd.value = OLD_STATIC_BANNER_DEFAULT;
+            updateBannerPreview();
+          };
+        }
       }
       $('#bannerForm').onsubmit = async (e) => {
         e.preventDefault();
         const fd = Object.fromEntries(new FormData(e.target).entries());
         const dyn = bnDynBtn ? bnDynBtn.dataset.val === '1' : true;
-        await api('/settings', { method: 'POST', body: { banner: fd.banner, banner_dynamic: dyn } });
-        toast(dyn ? 'Dynamic per-user SSH banner applied' : 'Static SSH banner applied');
+        const selectedUsers = getSelectedBannerUsers();
+        await api('/settings', {
+          method: 'POST',
+          body: {
+            banner: fd.banner,
+            banner_static: fd.banner_static ?? OLD_STATIC_BANNER_DEFAULT,
+            banner_dynamic: dyn,
+            banner_dynamic_users: selectedUsers
+          }
+        });
+        toast(dyn ? `Dynamic banner applied to ${selectedUsers.length} user(s); others use Old Static Banner` : 'Old Static SSH banner applied for all users');
       };
       $('#pwForm').onsubmit = async (e) => {
         e.preventDefault();
