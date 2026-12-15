@@ -27,6 +27,9 @@ import urllib.request
 import uuid as uuid_mod
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import banner_sync
+
 INSTALL_DIR = Path("/opt/alyan")
 TPL_DIR = INSTALL_DIR / "templates"
 ETC_DIR = Path("/etc/alyan")
@@ -261,6 +264,7 @@ def build_cfg_dict(conn: sqlite3.Connection) -> dict:
         "uptime": system_uptime_human(),
         "ws_path": "/alyan",
         "banner": get_setting(conn, "banner", ""),
+        "banner_dynamic": get_setting(conn, "banner_dynamic", "1") != "0",
         "bot": bot,
         "security": {
             "twofa_enabled": bool(sec.get("twofa_enabled", False)),
@@ -377,9 +381,29 @@ def apply_kernel_network_tuning(iface: str = "eth0"):
             pass
 
 
-def configure_dropbear_and_banner(banner_text: str):
+def sync_all_banners(conn: sqlite3.Connection, reload_sshd: bool = True, write_sshd_conf: bool = True):
+    s_rows = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
+    u_rows = conn.execute("SELECT * FROM ssh_users").fetchall()
+    snap = read_live_snapshot()
+    banner_sync.sync_dynamic_banners(
+        u_rows,
+        s_rows,
+        ssh_live=snap.get("ssh_live", {}),
+        write_sshd_conf=write_sshd_conf,
+        reload_sshd_on_change=reload_sshd,
+    )
+
+
+def configure_dropbear_and_banner(banner_text: str, conn: sqlite3.Connection | None = None):
     ETC_DIR.mkdir(parents=True, exist_ok=True)
-    BANNER_FILE.write_text(banner_text or "", encoding="utf-8")
+    if conn is not None:
+        sync_all_banners(conn, reload_sshd=True, write_sshd_conf=True)
+    else:
+        BANNER_FILE.write_text(
+            banner_sync.render_fallback_banner(banner_text or "", "localhost", "Cloud Edge"),
+            encoding="utf-8",
+        )
+        banner_sync.ensure_openssh_banner_infra()
 
     # Configure /etc/default/dropbear + systemd override for Ubuntu 22.04 & 24.04 compatibility
     Path("/etc/default/dropbear").write_text(
@@ -393,16 +417,6 @@ def configure_dropbear_and_banner(banner_text: str):
         f"[Service]\nLimitNOFILE=1048576\nExecStart=\nExecStart={db_bin} -EF -p 109 -p 143 -b /etc/alyan/banner.txt -w -K 30 -I 600\n",
         encoding="utf-8",
     )
-
-    sshd_cfg = Path("/etc/ssh/sshd_config")
-    if sshd_cfg.exists():
-        txt = sshd_cfg.read_text(encoding="utf-8", errors="ignore")
-        if "Banner /etc/alyan/banner.txt" not in txt:
-            txt = re.sub(r"^#?\s*Banner\s+.*$", "", txt, flags=re.MULTILINE)
-            txt = txt.rstrip() + "\nBanner /etc/alyan/banner.txt\n"
-            sshd_cfg.write_text(txt, encoding="utf-8")
-            subprocess.run(["systemctl", "reload", "ssh"], stderr=subprocess.DEVNULL)
-            subprocess.run(["systemctl", "reload", "sshd"], stderr=subprocess.DEVNULL)
 
 
 def sync_xray_config(conn: sqlite3.Connection, reload_service: bool = True):
@@ -443,7 +457,7 @@ def render_all_configs(conn: sqlite3.Connection, reload_daemons: bool = False):
 
     Path("/var/www/alyan-acme/.well-known/acme-challenge").mkdir(parents=True, exist_ok=True)
     apply_kernel_network_tuning(iface)
-    configure_dropbear_and_banner(banner)
+    configure_dropbear_and_banner(banner, conn=conn)
 
     # Ensure HAProxy combined PEM exists
     SSL_DIR.mkdir(parents=True, exist_ok=True)
@@ -1046,10 +1060,7 @@ def ssh_add(
     if dup:
         raise ValueError(f"SSH account '{u}' already exists")
 
-    shells_file = Path("/etc/shells")
-    if shells_file.exists() and "/bin/false" not in shells_file.read_text(encoding="utf-8", errors="ignore"):
-        with shells_file.open("a", encoding="utf-8") as sf:
-            sf.write("\n/bin/false\n")
+    tunnel_shell = banner_sync.ensure_tunnel_shell()
 
     t_mins = max(0, int(trial_minutes or 0))
     if t_mins > 0:
@@ -1062,9 +1073,9 @@ def ssh_add(
         chage_date = exp_date
 
     if subprocess.run(["id", "-u", u], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        subprocess.run(["usermod", "-s", "/bin/false", "-e", chage_date, u], check=True, stderr=subprocess.PIPE)
+        subprocess.run(["usermod", "-s", tunnel_shell, "-e", chage_date, u], check=True, stderr=subprocess.PIPE)
     else:
-        subprocess.run(["useradd", "-M", "-N", "-s", "/bin/false", "-e", chage_date, u], check=True, stderr=subprocess.PIPE)
+        subprocess.run(["useradd", "-M", "-N", "-s", tunnel_shell, "-e", chage_date, u], check=True, stderr=subprocess.PIPE)
     subprocess.run(["chpasswd"], input=f"{u}:{pw}\n", text=True, check=True, stderr=subprocess.PIPE)
     subprocess.run(["usermod", "-U", u], stderr=subprocess.DEVNULL)
 
@@ -1081,6 +1092,7 @@ def ssh_add(
     audit_msg = f"user={u} trial={t_mins}m gb={gb_limit} ip={ip_limit}" if t_mins > 0 else f"user={u} days={days} gb={gb_limit} ip={ip_limit}"
     add_audit(conn, owner, "ssh_trial" if t_mins > 0 else "ssh_create", audit_msg, ip)
     conn.commit()
+    sync_all_banners(conn, reload_sshd=True, write_sshd_conf=True)
 
     row = conn.execute("SELECT * FROM ssh_users WHERE username = ?", (u,)).fetchone()
     return {"item": format_ssh_row(row, {}), "cfg": build_cfg_dict(conn)}
@@ -1129,6 +1141,7 @@ def ssh_edit(conn: sqlite3.Connection, actor_info: dict, username: str, payload:
     act_tag = f"ssh_{status}" if payload.get("status") else "ssh_edit"
     add_audit(conn, actor_info["username"], act_tag, f"user={username}", ip)
     conn.commit()
+    sync_all_banners(conn, reload_sshd=False, write_sshd_conf=False)
 
     snap = read_live_snapshot()
     updated = conn.execute("SELECT * FROM ssh_users WHERE username = ?", (username,)).fetchone()
@@ -1148,6 +1161,7 @@ def ssh_del(conn: sqlite3.Connection, actor_info: dict, username: str, ip: str =
     conn.execute("DELETE FROM ssh_users WHERE username = ?", (username,))
     add_audit(conn, actor_info["username"], "ssh_delete", f"user={username}", ip)
     conn.commit()
+    sync_all_banners(conn, reload_sshd=True, write_sshd_conf=True)
     return {"ok": True}
 
 
@@ -1368,7 +1382,7 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
             add_audit(conn, uname, "password_change", f"user={actual_user}", ip)
 
     # Global server mutations require Super Admin
-    server_keys = {"domain", "panel_port", "ssl_renew", "banner", "bot", "security", "maint"}
+    server_keys = {"domain", "panel_port", "ssl_renew", "banner", "banner_dynamic", "bot", "security", "maint"}
     if any(k in payload for k in server_keys) and not is_super:
         raise PermissionError("Only Super Admins may modify global server settings")
 
@@ -1394,12 +1408,23 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
         add_audit(conn, uname, "port_set", f"port={prt}", ip)
         need_render = True
 
+    banner_touched = False
+    if "banner_dynamic" in payload and payload["banner_dynamic"] is not None:
+        dyn_flag = "1" if bool(payload["banner_dynamic"]) else "0"
+        set_setting(conn, "banner_dynamic", dyn_flag)
+        banner_touched = True
+
     if "banner" in payload and payload["banner"] is not None:
         btxt = str(payload["banner"])
         set_setting(conn, "banner", btxt)
-        configure_dropbear_and_banner(btxt)
+        banner_touched = True
+
+    if banner_touched:
+        btxt = get_setting(conn, "banner", "")
+        configure_dropbear_and_banner(btxt, conn=conn)
         subprocess.run(["systemctl", "restart", "dropbear"], stderr=subprocess.DEVNULL)
-        add_audit(conn, uname, "banner_set", f"{len(btxt)} bytes", ip)
+        dyn_on = get_setting(conn, "banner_dynamic", "1") != "0"
+        add_audit(conn, uname, "banner_set", f"{len(btxt)} bytes · dynamic={dyn_on}", ip)
 
     if isinstance(payload.get("bot"), dict):
         bot = json.loads(get_setting(conn, "bot_json", '{"enabled":false,"token":"","admin_id":"","alerts":true}'))
@@ -1521,12 +1546,9 @@ def init_system(conn: sqlite3.Connection, domain: str, panel_port: int, iface: s
         set_setting(conn, "provider", prov)
 
     if not get_setting(conn, "banner"):
-        default_banner = (
-            "<font color='#ff2d2d'><b>⚡ ALYAN FLAME NETWORK ⚡</b></font><br>"
-            "<font color='#ffb000'>Ultra-Low Latency SSH · WS (/alyan) · TLS 1.3</font><br>"
-            "<font color='#9a94a6'>No Torrent · No Spam · Multi-Login Monitored</font>"
-        )
-        set_setting(conn, "banner", default_banner)
+        set_setting(conn, "banner", banner_sync.DEFAULT_DYNAMIC_BANNER)
+    if not get_setting(conn, "banner_dynamic"):
+        set_setting(conn, "banner_dynamic", "1")
 
     if not get_setting(conn, "bot_json"):
         bot_init = {"enabled": False, "token": "", "admin_id": "", "alerts": True}

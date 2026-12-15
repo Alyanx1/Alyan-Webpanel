@@ -158,6 +158,7 @@ deploy_project_files() {
 
   fetch_asset "install.sh"                       "${INSTALL_DIR}/install.sh" || true
   fetch_asset "core/alyan-ctl"                   "${INSTALL_DIR}/core/alyan-ctl"
+  fetch_asset "core/banner_sync.py"              "${INSTALL_DIR}/core/banner_sync.py"
   fetch_asset "services/wsd/alyan-wsd.py"        "${INSTALL_DIR}/services/wsd/alyan-wsd.py"
   fetch_asset "services/guard/alyan-guard.py"    "${INSTALL_DIR}/services/guard/alyan-guard.py"
   fetch_asset "templates/haproxy.cfg.tpl"        "${INSTALL_DIR}/templates/haproxy.cfg.tpl"

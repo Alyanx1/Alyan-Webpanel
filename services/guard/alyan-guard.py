@@ -15,9 +15,13 @@ import re
 import socket
 import sqlite3
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core"))
+import banner_sync
 
 DB_PATH = Path("/var/lib/alyan/alyan.db")
 WSD_STATE = Path("/run/alyan-wsd-sessions.json")
@@ -889,6 +893,22 @@ def enforce_cycle():
                 subprocess.run(["/usr/local/bin/alyan-ctl", "--actor", "cli", "xray-sync"], stderr=subprocess.DEVNULL)
 
         conn.commit()
+        if CYCLE_TICK == 1 or (CYCLE_TICK % 20 == 0):
+            try:
+                cur_ssh_rows = conn.execute("SELECT * FROM ssh_users").fetchall()
+                ssh_live_preview = {
+                    uname: {"online": len(conns)}
+                    for uname, conns in ssh_sessions.items()
+                }
+                banner_sync.sync_dynamic_banners(
+                    cur_ssh_rows,
+                    settings_rows,
+                    ssh_live=ssh_live_preview,
+                    write_sshd_conf=(CYCLE_TICK == 1),
+                    reload_sshd_on_change=(CYCLE_TICK == 1),
+                )
+            except Exception:
+                pass
     finally:
         conn.close()
 

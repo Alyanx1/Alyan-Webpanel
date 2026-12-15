@@ -589,7 +589,8 @@
       cpu_model: 'AMD EPYC 7713 64-Core · 2 vCPU',
       uptime: '6d 19h 42m',
       ws_path: '/alyan',
-      banner: '<font color="#ff3b1f"><b>🔥 ALYAN WEBPANEL PREMIUM TUNNEL 🔥</b></font><br><font color="#ffb000">No Torrent · No DDoS · Wire-Speed BBR Ready</font>',
+      banner: '<font color="#ff5a00">━━━━━━━━━━━━━━━━━━━━━━</font><br>\n<font color="#ff2d2d">🔥 <b>ALYAN FLAME NETWORK</b> 🔥</font><br>\n<font color="#ffc400">👑 <b>PREMIUM HIGH-SPEED SERVER</b> 👑</font><br>\n<font color="#ff5a00">━━━━━━━━━━━━━━━━━━━━━━</font><br>\n<font color="#a8a2b0">👤 Account :</font> <font color="#ffffff"><b>{{USERNAME}}</b></font> <font color="#22c55e">[{{STATUS}}]</font><br>\n<font color="#a8a2b0">📦 Data Left :</font> <font color="#ffc400"><b>{{DATA_LEFT}}</b></font> <font color="#6e6977">(Used: {{DATA_USED}})</font><br>\n<font color="#a8a2b0">⏳ Remaining :</font> <font color="#22c55e"><b>{{TIME_LEFT}}</b></font><br>\n<font color="#a8a2b0">📅 Expiry :</font> <font color="#38bdf8">{{EXPIRY_DATE}}</font><br>\n<font color="#a8a2b0">📱 Devices :</font> <font color="#ff7a00"><b>{{DEVICES}}</b></font><br>\n<font color="#a8a2b0">🌍 Location :</font> <font color="#ffffff">{{SERVER_LOC}}</font><br>\n<font color="#ff5a00">─────── ⚠️ RULES ⚠️ ───────</font><br>\n<font color="#ff4d4d">🚫 No Torrent · No DDoS · No Carding</font><br>\n<font color="#ff4d4d">🚫 Max Device Limit Strictly Enforced</font><br>\n<font color="#ff5a00">━━━━━━━━━━━━━━━━━━━━━━</font>',
+      banner_dynamic: true,
       bot: { enabled: true, token: '781204****:AAH9f_alyan_bot_secret', admin_id: '591031001', alerts: true }
     },
     ssh: [
@@ -744,6 +745,7 @@
       if (b.panel_port) { DEMO.cfg.panel_port = +b.panel_port; const p = DEMO.ports.find(x => x.note.includes('Webpanel')); if (p) p.port = DEMO.cfg.panel_port; logDemo('port_set', `port=${DEMO.cfg.panel_port}`); }
       if (b.ssl_renew) { DEMO.cfg.ssl_days = 90; logDemo('ssl_renew', DEMO.cfg.domain); }
       if (b.banner !== undefined) { DEMO.cfg.banner = b.banner; logDemo('banner_set', `${b.banner.length} bytes`); }
+      if (b.banner_dynamic !== undefined) { DEMO.cfg.banner_dynamic = Boolean(b.banner_dynamic); }
       if (b.bot) { Object.assign(DEMO.cfg.bot, b.bot); logDemo('bot_config', `enabled=${DEMO.cfg.bot.enabled}`); }
       if (b.new_username) { DEMO.me.username = b.new_username.trim(); logDemo('username_change', `user=${DEMO.me.username}`); }
       if (b.new_password) logDemo('password_change', `user=${DEMO.me.username}`);
@@ -1880,15 +1882,125 @@
     }, 1000);
   }
 
-  /* ═════════════════════ 6. SETTINGS (Domain, SSL, Port, Banner, Admin Security) ═════════════════════ */
+  const BANNER_PRESETS = {
+    flame_vip: [
+      '<font color="#ff5a00">━━━━━━━━━━━━━━━━━━━━━━</font><br>',
+      '<font color="#ff2d2d">🔥 <b>ALYAN FLAME NETWORK</b> 🔥</font><br>',
+      '<font color="#ffc400">👑 <b>PREMIUM HIGH-SPEED SERVER</b> 👑</font><br>',
+      '<font color="#ff5a00">━━━━━━━━━━━━━━━━━━━━━━</font><br>',
+      '<font color="#a8a2b0">👤 Account :</font> <font color="#ffffff"><b>{{USERNAME}}</b></font> <font color="#22c55e">[{{STATUS}}]</font><br>',
+      '<font color="#a8a2b0">📦 Data Left :</font> <font color="#ffc400"><b>{{DATA_LEFT}}</b></font> <font color="#6e6977">(Used: {{DATA_USED}})</font><br>',
+      '<font color="#a8a2b0">⏳ Remaining :</font> <font color="#22c55e"><b>{{TIME_LEFT}}</b></font><br>',
+      '<font color="#a8a2b0">📅 Expiry :</font> <font color="#38bdf8">{{EXPIRY_DATE}}</font><br>',
+      '<font color="#a8a2b0">📱 Devices :</font> <font color="#ff7a00"><b>{{DEVICES}}</b></font><br>',
+      '<font color="#a8a2b0">🌍 Location :</font> <font color="#ffffff">{{SERVER_LOC}}</font><br>',
+      '<font color="#ff5a00">─────── ⚠️ RULES ⚠️ ───────</font><br>',
+      '<font color="#ff4d4d">🚫 No Torrent · No DDoS · No Carding</font><br>',
+      '<font color="#ff4d4d">🚫 Max Device Limit Strictly Enforced</font><br>',
+      '<font color="#ff5a00">━━━━━━━━━━━━━━━━━━━━━━</font>'
+    ].join('\n'),
+    cyber_gold: [
+      '<font color="#ffc400">╔══════════════════════╗</font><br>',
+      '<font color="#ffc400">   ⚡ <b>ALYAN VIP TUNNEL</b> ⚡</font><br>',
+      '<font color="#ff7a00">   🚀 Wire-Speed Low-Ping BBR</font><br>',
+      '<font color="#ffc400">╚══════════════════════╝</font><br>',
+      '<font color="#ffd36b">▸ User :</font> <font color="#ffffff"><b>{{USERNAME}}</b></font><br>',
+      '<font color="#ffd36b">▸ Quota :</font> <font color="#22c55e"><b>{{DATA_LEFT}}</b></font> / <font color="#a8a2b0">{{DATA_LIMIT}}</font><br>',
+      '<font color="#ffd36b">▸ Validity :</font> <font color="#38bdf8"><b>{{TIME_LEFT}}</b></font> ({{EXPIRY_DATE}})<br>',
+      '<font color="#ffd36b">▸ Multi-Login :</font> <font color="#ff7a00"><b>{{DEVICES}} Devices</b></font><br>',
+      '<font color="#6e6977">──────────────────────</font><br>',
+      '<font color="#ff4d4d">⚠️ Torrent &amp; File Sharing = Auto Suspend</font>'
+    ].join('\n'),
+    neon_pulse: [
+      '<font color="#38bdf8">──────────────────────</font><br>',
+      '<font color="#f43f5e">⚡ <b>ALYAN</b> ⚡</font> <font color="#ffc400"><b>PREMIUM SERVER</b> 👑</font><br>',
+      '<font color="#38bdf8">──────────────────────</font><br>',
+      '<font color="#fbbf24">👤 User :</font> <font color="#22c55e"><b>{{USERNAME}}</b></font><br>',
+      '<font color="#fbbf24">📊 Data Left :</font> <font color="#22c55e"><b>{{DATA_LEFT}}</b></font><br>',
+      '<font color="#fbbf24">📅 Expiry :</font> <font color="#22c55e"><b>{{TIME_LEFT}} ({{EXPIRY_DATE}})</b></font><br>',
+      '<font color="#fbbf24">📱 Limit :</font> <font color="#38bdf8"><b>{{DEVICES}}</b></font><br>',
+      '<font color="#fbbf24">🚀 Speed :</font> <font color="#22c55e"><b>High Speed &amp; Gaming Ping</b></font><br>',
+      '<font color="#f43f5e">──── ⚠️ RULES ⚠️ ────</font><br>',
+      '<font color="#ef4444">🚫 No Spam / No Torrent / No Sharing</font>'
+    ].join('\n'),
+    minimal_clean: [
+      '<font color="#ff5a00"><b>🔥 ALYAN NETWORK · {{SERVER_LOC}}</b></font><br>',
+      '<font color="#6e6977">──────────────────────</font><br>',
+      '<font color="#ffffff">User: <b>{{USERNAME}}</b> · {{STATUS}}</font><br>',
+      '<font color="#ffc400">Data: <b>{{DATA_LEFT}}</b> left (of {{DATA_LIMIT}})</font><br>',
+      '<font color="#22c55e">Time: <b>{{TIME_LEFT}}</b> · Devices: <b>{{DEVICES}}</b></font><br>',
+      '<font color="#6e6977">──────────────────────</font><br>',
+      '<font color="#a8a2b0">Low-Ping BBR Engine · No Torrent Allowed</font>'
+    ].join('\n')
+  };
+
+  function bannerVarsForAccount(u, cfg) {
+    const usedB = Math.max(0, Number(u.used_bytes || 0));
+    const gbLim = Number(u.gb_limit || 0);
+    const ipLim = Math.max(0, Number(u.ip_limit || 0));
+    const online = Math.max(0, Number(u.online || 0));
+    const trialExp = Number(u.trial_exp || 0);
+    const nowSec = Math.floor(Date.now() / 1000);
+    let statusLbl = (u.status || 'active').toLowerCase() === 'active' ? (trialExp > 0 ? 'QUICK TRIAL' : 'ACTIVE') : 'DISABLED';
+    const dataLeft = gbLim > 0 ? fmtBytes(Math.max(0, gbLim * 1073741824 - usedB)) : 'Unlimited';
+    const dataLim = gbLim > 0 ? `${gbLim % 1 ? gbLim.toFixed(2) : gbLim} GB` : 'Unlimited';
+    let timeLeft = 'Active';
+    let expDisp = u.expiry || 'Unlimited';
+    if (trialExp > 0) {
+      const rem = Math.max(0, trialExp - nowSec);
+      const mins = Math.max(1, Math.ceil(rem / 60));
+      timeLeft = rem <= 0 ? 'Expired' : (mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)}h ${mins % 60}m`);
+      expDisp = new Date(trialExp * 1000).toTimeString().slice(0, 5);
+    } else if (u.expiry) {
+      const d = Math.round((new Date(u.expiry + 'T00:00:00') - new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00')) / 86400000);
+      timeLeft = d < 0 ? 'Expired' : (d === 0 ? 'Expires Today' : (d === 1 ? '1 Day' : `${d} Days`));
+    }
+    return {
+      USERNAME: u.username || 'Member',
+      STATUS: statusLbl,
+      DATA_LEFT: dataLeft,
+      DATA_USED: fmtBytes(usedB),
+      DATA_LIMIT: dataLim,
+      TIME_LEFT: timeLeft,
+      EXPIRY_DATE: expDisp,
+      DEVICES: ipLim > 0 ? `${online} / ${ipLim}` : `${online} / Unlimited`,
+      SERVER_DOMAIN: (cfg && cfg.domain) || 'localhost',
+      SERVER_LOC: (cfg && cfg.location) || 'Cloud Edge'
+    };
+  }
+
+  function renderBannerPreviewHtml(rawTpl, vars, dynamicOn) {
+    let safe = String(rawTpl || '');
+    if (dynamicOn && vars) {
+      Object.keys(vars).forEach(k => {
+        safe = safe.split(`{{${k}}}`).join(esc(vars[k]));
+      });
+    }
+    // Strip scripts/event attrs while keeping safe banner formatting tags (<font>, <b>, <i>, <u>, <br>, <center>, <h4>)
+    safe = safe
+      .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+      .replace(/\son\w+\s*=\s*(['"]).*?\1/gi, '')
+      .replace(/<font\s+color\s*=\s*['"]?([#a-zA-Z0-9(),.\s]+)['"]?\s*>/gi, (_, c) => `<span style="color:${esc(c.trim())}">`)
+      .replace(/<\/font>/gi, '</span>');
+    return safe;
+  }
+
+  /* ═════════════════════ 6. SETTINGS (Domain, SSL, Port, Dynamic Banner Studio, Admin Security) ═════════════════════ */
   async function renderForge() {
-    const { cfg } = await api('/auth/me');
+    const [{ cfg }, sshRes] = await Promise.all([
+      api('/auth/me'),
+      api('/ssh').catch(() => ({ items: [] }))
+    ]);
     STATE.cfg = cfg; syncHud();
     const isViewer = STATE.me && STATE.me.role === 'viewer';
+    const sshPreviewUsers = (sshRes && Array.isArray(sshRes.items) && sshRes.items.length)
+      ? sshRes.items.slice(0, 8)
+      : [{ username: 'Alyan', status: 'active', used_bytes: 1245184000, gb_limit: 50, ip_limit: 2, online: 1, expiry: daysFromNow(29), trial_exp: 0 }];
+    const dynOnInit = cfg.banner_dynamic !== false;
     setBayHead(
       'SYSTEM CONFIGURATION',
       'Settings',
-      'Domain & SSL · Webpanel Port · SSH Handshake Banner · Admin Security & Stack Repair'
+      'Domain & SSL · Webpanel Port · Dynamic SSH Banner Studio · Admin Security & Stack Repair'
     );
 
     $('#view').innerHTML = `
@@ -1920,7 +2032,7 @@
               <label class="field"><span>New Password</span><input name="new_password" type="password" minlength="6" placeholder="Enter new password (blank = keep)" autocomplete="new-password"/></label>
               <label class="field"><span>Confirm Password</span><input name="confirm_password" type="password" minlength="6" placeholder="Confirm password" autocomplete="new-password"/></label>
             </div>
-            <p class="note">One-click Stack Repair re-applies unthrottled Kernel BBR + FQ pacing, clears any NIC traffic shapers, and syncs HAProxy, Nginx &amp; Dropbear.</p>
+            <p class="note">One-click Stack Repair re-applies unthrottled Kernel BBR + FQ pacing, clears any NIC traffic shapers, and syncs HAProxy, Nginx, OpenSSH &amp; Dropbear.</p>
             <div class="chips">
               <button type="submit" class="btn btn-flame sm">${ic('lock')}<span>Save Credentials</span></button>
               <button type="button" class="btn sm" id="btnFixStack">${ic('refresh')}<span>Fix &amp; Optimize Stack</span></button>
@@ -1928,12 +2040,89 @@
           </form>
         </section>`}
 
-        <!-- SSH Handshake Banner -->
+        <!-- Dynamic SSH Handshake Banner Studio -->
         <section class="mod span2">
-          <div class="mod-h"><h3>${ic('terminal')} SSH Handshake Banner</h3><span class="sub">Dropbear + OpenSSH</span></div>
-          <form class="stack" id="bannerForm" autocomplete="off">
-            <label class="field"><span>HTML / ANSI Banner Markup</span><textarea name="banner" ${isViewer ? 'readonly disabled' : ''}>${esc(cfg.banner || '')}</textarea></label>
-            ${isViewer ? '' : `<div><button type="submit" class="btn btn-flame sm">${ic('check')}<span>Save SSH Banner</span></button></div>`}
+          <div class="mod-h">
+            <h3>${ic('terminal')} Dynamic SSH Handshake Banner Studio</h3>
+            <div class="chips">
+              <span class="pill ${dynOnInit ? 'lit' : ''}" id="dynBannerPill">${dynOnInit ? 'PER-USER DYNAMIC' : 'STATIC MODE'}</span>
+              ${isViewer ? '' : `<button type="button" id="togDynBanner" class="switch ${dynOnInit ? 'on' : ''}" data-val="${dynOnInit ? '1' : '0'}" title="Toggle Per-User Dynamic SSH Tags"></button>`}
+            </div>
+          </div>
+          <form class="bn-studio" id="bannerForm" autocomplete="off">
+            <div class="bn-ed-col">
+              <div class="bn-subhead"><span>1. Ready Flame Presets</span><small>1-Click Styles</small></div>
+              <div class="bn-presets" id="bnPresets">
+                <button type="button" class="bn-preset" data-preset="flame_vip" ${isViewer ? 'disabled' : ''}><b>🔥 Flame VIP</b><small>Alyan Signature</small></button>
+                <button type="button" class="bn-preset" data-preset="cyber_gold" ${isViewer ? 'disabled' : ''}><b>👑 Royal Gold</b><small>Premium Card</small></button>
+                <button type="button" class="bn-preset" data-preset="neon_pulse" ${isViewer ? 'disabled' : ''}><b>⚡ Neon Pulse</b><small>DarkTunnel Pro</small></button>
+                <button type="button" class="bn-preset" data-preset="minimal_clean" ${isViewer ? 'disabled' : ''}><b>🛡️ Minimal Box</b><small>Compact &amp; Clean</small></button>
+              </div>
+
+              <div class="bn-subhead"><span>2. Live Dynamic User Tags</span><small>Click to Insert</small></div>
+              <div class="bn-tags" id="bnTags">
+                ${['USERNAME','STATUS','DATA_LEFT','DATA_USED','DATA_LIMIT','TIME_LEFT','EXPIRY_DATE','DEVICES','SERVER_DOMAIN','SERVER_LOC'].map(t =>
+                  `<button type="button" class="bn-tag" data-tag="{{${t}}}" ${isViewer ? 'disabled' : ''}>{{${t}}}</button>`
+                ).join('')}
+              </div>
+
+              <div class="bn-subhead">
+                <span>3. HTML / Text Banner Markup</span>
+                <div class="bn-colors" id="bnColors">
+                  <button type="button" class="bn-col" style="color:#ff3b1f" data-col="#ff3b1f" ${isViewer ? 'disabled' : ''}>Red</button>
+                  <button type="button" class="bn-col" style="color:#ff7a00" data-col="#ff7a00" ${isViewer ? 'disabled' : ''}>Orange</button>
+                  <button type="button" class="bn-col" style="color:#ffc400" data-col="#ffc400" ${isViewer ? 'disabled' : ''}>Gold</button>
+                  <button type="button" class="bn-col" style="color:#22c55e" data-col="#22c55e" ${isViewer ? 'disabled' : ''}>Green</button>
+                  <button type="button" class="bn-col" style="color:#38bdf8" data-col="#38bdf8" ${isViewer ? 'disabled' : ''}>Cyan</button>
+                </div>
+              </div>
+              <label class="field">
+                <textarea class="bn-textarea" id="bannerEditor" name="banner" ${isViewer ? 'readonly disabled' : ''}>${esc(cfg.banner || '')}</textarea>
+                <small>Works on SSH-WS (:80/:443) &amp; OpenSSH (:22) with zero service restarts on user data/device changes.</small>
+              </label>
+
+              ${isViewer ? '' : `
+              <div class="chips">
+                <button type="submit" class="btn btn-flame sm">${ic('check')}<span>Save &amp; Apply Banner</span></button>
+                <button type="button" class="btn sm" id="btnRestoreBanner">${ic('refresh')}<span>Load Flame VIP Default</span></button>
+              </div>`}
+            </div>
+
+            <div class="bn-prev-col">
+              <div class="bn-subhead"><span>Live Client Preview</span><small>Real Account Simulation</small></div>
+              <div class="row2">
+                <label class="field"><span>Preview User</span>
+                  <select id="bnUserSel">
+                    ${sshPreviewUsers.map((u, idx) => `<option value="${idx}">${esc(u.username)} (${u.gb_limit > 0 ? fmtBytes(Math.max(0, u.gb_limit * 1073741824 - (u.used_bytes || 0))) : 'Unlim'})</option>`).join('')}
+                  </select>
+                </label>
+                <label class="field"><span>App View</span>
+                  <select id="bnAppSel">
+                    <option value="dt">DarkTunnel Log</option>
+                    <option value="hc">HTTP Custom Popup</option>
+                  </select>
+                </label>
+              </div>
+              <div class="bn-phone">
+                <div class="bn-phone-bar"><span>4:49 · 42 KB/s</span><span class="bn-phone-notch"></span><span>4G+</span></div>
+                <div class="bn-dt-box" id="bnDtView">
+                  <div class="bn-dt-top"><span>DarkTunnel</span><span class="bn-dt-badge">Connected</span></div>
+                  <div class="bn-dt-log">
+                    <div class="dim-ln">[16:49:18] Response: HTTP/1.1 101 Switching Protocols</div>
+                    <div class="srv-ln">[16:49:18] SSH-2.0-ALYAN_Server</div>
+                    <div class="dim-ln">[16:49:19] Server Message:</div>
+                    <div class="bn-render" id="bnPreviewDt"></div>
+                    <div class="ok-ln">[16:49:19] Connected · Wire-Speed BBR</div>
+                  </div>
+                </div>
+                <div class="bn-dt-box" id="bnHcView" hidden>
+                  <div class="bn-dt-top"><span>HTTP Custom</span><span class="bn-dt-badge">SSH READY</span></div>
+                  <div class="bn-hc-box">
+                    <div class="bn-render" id="bnPreviewHc"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </form>
         </section>
 
@@ -1976,6 +2165,34 @@
         })() : ''}
       </div>`;
 
+    const bnEd = $('#bannerEditor');
+    const bnUserSel = $('#bnUserSel');
+    const bnAppSel = $('#bnAppSel');
+    const bnDynBtn = $('#togDynBanner');
+    const bnDynPill = $('#dynBannerPill');
+    const updateBannerPreview = () => {
+      if (!bnEd) return;
+      const uObj = sshPreviewUsers[+(bnUserSel ? bnUserSel.value : 0)] || sshPreviewUsers[0];
+      const dyn = bnDynBtn ? bnDynBtn.dataset.val === '1' : dynOnInit;
+      const html = renderBannerPreviewHtml(bnEd.value, bannerVarsForAccount(uObj, cfg), dyn);
+      if ($('#bnPreviewDt')) $('#bnPreviewDt').innerHTML = html;
+      if ($('#bnPreviewHc')) $('#bnPreviewHc').innerHTML = html;
+    };
+    if (bnEd) {
+      if (bnUserSel) bnUserSel.addEventListener('change', updateBannerPreview);
+      if (bnAppSel) bnAppSel.addEventListener('change', () => {
+        const isDt = bnAppSel.value === 'dt';
+        $('#bnDtView').hidden = !isDt;
+        $('#bnHcView').hidden = isDt;
+      });
+      $$('#bnPresets .bn-preset').forEach(x => {
+        if (BANNER_PRESETS[x.dataset.preset] && bnEd.value.trim() === BANNER_PRESETS[x.dataset.preset].trim()) {
+          x.classList.add('on');
+        }
+      });
+      updateBannerPreview();
+    }
+
     if (!isViewer) {
       $('#domForm').onsubmit = async (e) => {
         e.preventDefault();
@@ -1989,11 +2206,65 @@
         toast('SSL certificate renewed & HAProxy bundle synced');
         renderForge();
       };
+      if (bnEd) {
+        bnEd.addEventListener('input', updateBannerPreview);
+        if (bnDynBtn) {
+          bnDynBtn.onclick = () => {
+            const nxt = bnDynBtn.dataset.val === '1' ? '0' : '1';
+            bnDynBtn.dataset.val = nxt;
+            bnDynBtn.classList.toggle('on', nxt === '1');
+            if (bnDynPill) {
+              bnDynPill.textContent = nxt === '1' ? 'PER-USER DYNAMIC' : 'STATIC MODE';
+              bnDynPill.classList.toggle('lit', nxt === '1');
+            }
+            updateBannerPreview();
+          };
+        }
+        $$('#bnPresets .bn-preset').forEach(b => {
+          b.onclick = () => {
+            $$('#bnPresets .bn-preset').forEach(x => x.classList.remove('on'));
+            b.classList.add('on');
+            const p = BANNER_PRESETS[b.dataset.preset];
+            if (p) { bnEd.value = p; updateBannerPreview(); }
+          };
+        });
+        $$('#bnTags .bn-tag').forEach(b => {
+          b.onclick = () => {
+            const tag = b.dataset.tag || '';
+            const st = bnEd.selectionStart ?? bnEd.value.length;
+            const en = bnEd.selectionEnd ?? bnEd.value.length;
+            bnEd.value = bnEd.value.slice(0, st) + tag + bnEd.value.slice(en);
+            bnEd.focus();
+            bnEd.selectionStart = bnEd.selectionEnd = st + tag.length;
+            updateBannerPreview();
+          };
+        });
+        $$('#bnColors .bn-col').forEach(b => {
+          b.onclick = () => {
+            const c = b.dataset.col || '#ff5a00';
+            const st = bnEd.selectionStart ?? bnEd.value.length;
+            const en = bnEd.selectionEnd ?? bnEd.value.length;
+            const sel = bnEd.value.slice(st, en) || 'Text';
+            const rep = `<font color="${c}"><b>${sel}</b></font>`;
+            bnEd.value = bnEd.value.slice(0, st) + rep + bnEd.value.slice(en);
+            bnEd.focus();
+            updateBannerPreview();
+          };
+        });
+        if ($('#btnRestoreBanner')) {
+          $('#btnRestoreBanner').onclick = () => {
+            bnEd.value = BANNER_PRESETS.flame_vip;
+            $$('#bnPresets .bn-preset').forEach(x => x.classList.toggle('on', x.dataset.preset === 'flame_vip'));
+            updateBannerPreview();
+          };
+        }
+      }
       $('#bannerForm').onsubmit = async (e) => {
         e.preventDefault();
         const fd = Object.fromEntries(new FormData(e.target).entries());
-        await api('/settings', { method: 'POST', body: { banner: fd.banner } });
-        toast('SSH handshake banner saved');
+        const dyn = bnDynBtn ? bnDynBtn.dataset.val === '1' : true;
+        await api('/settings', { method: 'POST', body: { banner: fd.banner, banner_dynamic: dyn } });
+        toast(dyn ? 'Dynamic per-user SSH banner applied' : 'Static SSH banner applied');
       };
       $('#pwForm').onsubmit = async (e) => {
         e.preventDefault();

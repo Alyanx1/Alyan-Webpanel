@@ -21,7 +21,25 @@ LISTEN_HOST = os.environ.get("ALYAN_WSD_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("ALYAN_WSD_PORT", "2095"))
 TARGET_HOST = os.environ.get("ALYAN_SSH_TARGET_HOST", "127.0.0.1")
 TARGET_PORT = int(os.environ.get("ALYAN_SSH_TARGET_PORT", "109"))
+DYNAMIC_SSH_PORT = int(os.environ.get("ALYAN_SSH_DYNAMIC_PORT", "22"))
+BANNER_MODE_FILE = Path("/run/alyan-banner-mode")
 STATE_FILE = Path("/run/alyan-wsd-sessions.json")
+_MODE_CACHE = {"ts": 0.0, "port": TARGET_PORT}
+
+
+def resolve_ssh_target_port() -> int:
+    now = time.monotonic()
+    if now - _MODE_CACHE["ts"] < 1.0:
+        return int(_MODE_CACHE["port"])
+    port = TARGET_PORT
+    try:
+        if BANNER_MODE_FILE.exists() and BANNER_MODE_FILE.read_text(encoding="utf-8", errors="ignore").strip() == "dynamic":
+            port = DYNAMIC_SSH_PORT
+    except Exception:
+        pass
+    _MODE_CACHE["ts"] = now
+    _MODE_CACHE["port"] = port
+    return port
 
 PROXY_V2_SIG = b"\r\n\r\n\x00\r\nQUIT\n"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -312,7 +330,7 @@ async def handle_client(c_reader: asyncio.StreamReader, c_writer: asyncio.Stream
             await c_writer.drain()
 
         s_reader, s_writer = await asyncio.wait_for(
-            asyncio.open_connection(TARGET_HOST, TARGET_PORT, limit=262144),
+            asyncio.open_connection(TARGET_HOST, resolve_ssh_target_port(), limit=262144),
             timeout=8.0,
         )
         tune_socket(s_writer)

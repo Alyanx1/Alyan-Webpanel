@@ -635,6 +635,54 @@ td { padding: 11px 14px; border-top: 1px solid var(--line); font-family: var(--f
 @media (max-width: 1120px) {
   .core-top { grid-template-columns: 1fr; }
 }
+/* ─── Dynamic SSH Banner Studio ─── */
+.bn-studio { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.95fr); gap: 18px; align-items: start; }
+.bn-ed-col, .bn-prev-col { display: grid; gap: 13px; min-width: 0; }
+.bn-subhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.bn-subhead span { font: 600 11px var(--f-display); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+.bn-subhead small { font: 500 11px var(--f-mono); color: var(--dim); }
+.bn-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.bn-preset {
+  padding: 9px 10px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line);
+  text-align: left; display: grid; gap: 2px; transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.bn-preset b { font: 600 12px var(--f-display); color: var(--text); }
+.bn-preset small { font-size: 10.5px; color: var(--dim); }
+.bn-preset:hover { border-color: rgba(255, 110, 40, .45); }
+.bn-preset.on { border-color: var(--orange); background: rgba(255, 90, 0, .14); box-shadow: 0 0 14px rgba(255, 65, 15, .18); }
+.bn-preset.on b { color: var(--amber); }
+.bn-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.bn-tag {
+  padding: 4px 9px; border-radius: 8px; background: var(--panel-2); border: 1px solid rgba(255, 140, 40, .28);
+  color: var(--gold); font: 500 11.5px var(--f-mono); transition: .15s;
+}
+.bn-tag:hover { background: rgba(255, 90, 0, .18); border-color: var(--orange); transform: translateY(-1px); }
+.bn-colors { display: flex; flex-wrap: wrap; gap: 6px; }
+.bn-col {
+  padding: 3px 9px; border-radius: 7px; background: #14141b; border: 1px solid var(--line-2);
+  font: 600 11px var(--f-body); transition: .15s;
+}
+.bn-col:hover { border-color: var(--orange); }
+.bn-textarea { min-height: 220px !important; font: 12px/1.55 var(--f-mono) !important; background: #07070b !important; }
+.bn-phone {
+  background: #0b0b0f; border: 2px solid #262632; border-radius: 24px; padding: 12px;
+  box-shadow: 0 20px 52px rgba(0, 0, 0, .65), inset 0 0 0 1px rgba(255,255,255,.04);
+}
+.bn-phone-bar { display: flex; justify-content: space-between; align-items: center; padding: 0 6px 8px; font: 500 11px var(--f-mono); color: var(--muted); }
+.bn-phone-notch { width: 54px; height: 5px; border-radius: 99px; background: #22222d; }
+.bn-dt-box { background: #121216; border-radius: 16px; overflow: hidden; border: 1px solid rgba(255,255,255,.06); }
+.bn-dt-top { display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; background: #191920; border-bottom: 1px solid rgba(255,255,255,.06); font-size: 12.5px; font-weight: 600; }
+.bn-dt-badge { font: 600 10.5px var(--f-mono); padding: 2px 7px; border-radius: 6px; background: rgba(34,197,94,.14); color: #4ade80; border: 1px solid rgba(34,197,94,.3); }
+.bn-dt-log { background: #08080b; margin: 10px; padding: 11px; border-radius: 12px; border: 1px solid rgba(255,255,255,.05); font: 11.5px/1.48 var(--f-mono); max-height: 360px; overflow-y: auto; word-break: break-word; }
+.bn-dt-log .dim-ln { color: #8c92a0; }
+.bn-dt-log .ok-ln { color: #4ade80; font-weight: 600; }
+.bn-dt-log .srv-ln { color: #ffb000; }
+.bn-render { padding: 7px 2px; line-height: 1.48; word-break: break-word; }
+.bn-hc-box { background: #090c11; border: 1px solid rgba(255, 90, 0, .32); border-radius: 16px; padding: 13px; margin: 10px; text-align: center; }
+
+@media (max-width: 1120px) {
+  .bn-studio { grid-template-columns: 1fr; }
+}
 @media (max-width: 920px) {
   .sidebar { transform: translateX(-104%); transition: transform .3s cubic-bezier(.2,.9,.2,1); }
   .sidebar.open { transform: translateX(0); }
@@ -652,4 +700,5 @@ td { padding: 11px 14px; border-top: 1px solid var(--line); font-family: var(--f
   .me { padding: 3px; }
   .cards { grid-template-columns: 1fr; }
   .ember-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bn-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
