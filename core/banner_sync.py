@@ -295,8 +295,8 @@ def ensure_openssh_banner_infra() -> bool:
         "AllowTcpForwarding yes\n"
         "PermitTunnel yes\n"
         "TCPKeepAlive yes\n"
-        "ClientAliveInterval 60\n"
-        "ClientAliveCountMax 3\n"
+        "ClientAliveInterval 10\n"
+        "ClientAliveCountMax 2\n"
     )
     if _write_if_changed(SSHD_PERF_CONF, perf_cfg, 0o644):
         changed = True
@@ -348,8 +348,8 @@ def ensure_openssh_banner_infra() -> bool:
         "UseDNS no\n"
         "GSSAPIAuthentication no\n"
         "TCPKeepAlive yes\n"
-        "ClientAliveInterval 60\n"
-        "ClientAliveCountMax 3\n"
+        "ClientAliveInterval 10\n"
+        "ClientAliveCountMax 2\n"
         "PrintMotd no\n"
         "PrintLastLog no\n"
         "Banner /etc/alyan/banner-static.txt\n"
