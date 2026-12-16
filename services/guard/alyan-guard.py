@@ -959,14 +959,23 @@ def enforce_cycle():
 
 def main():
     last_lic_check = time.monotonic()
+    last_local_check = time.monotonic()
     while True:
         try:
             now_mono = time.monotonic()
-            if now_mono - last_lic_check >= 3600:
+            if now_mono - last_lic_check >= 60:
                 last_lic_check = now_mono
+                last_local_check = now_mono
                 if not license_guard.enforce_license(allow_network=True, force_refresh=True, silent=False):
                     license_guard.lock_stack_services()
                     sys.exit(2)
+            elif now_mono - last_local_check >= 10:
+                last_local_check = now_mono
+                ok_loc, _, _ = license_guard.verify_local_license()
+                if not ok_loc:
+                    if not license_guard.enforce_license(allow_network=True, force_refresh=True, silent=False):
+                        license_guard.lock_stack_services()
+                        sys.exit(2)
             enforce_cycle()
         except SystemExit:
             raise

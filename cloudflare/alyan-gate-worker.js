@@ -74,17 +74,71 @@ function countryFlag(code) {
   );
 }
 
+/**
+ * Parse durations like:
+ *   "5min", "5m", "6 min", "1hr", "2h", "1d", "30days", "30", "lifetime", "=5min"
+ * Returns { ok, seconds, label, exact }
+ */
+function parseDurationSpec(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return { ok: false };
+  if (s === "lifetime" || s === "life" || s === "0") {
+    return { ok: true, seconds: 0, label: "lifetime", exact: true };
+  }
+  const m = s.match(/^([+=]?)\s*(\d+)\s*(min|mins|minute|minutes|m|hr|hrs|hour|hours|h|d|day|days)?$/);
+  if (!m) return { ok: false };
+  const prefix = m[1];
+  const val = Number(m[2]);
+  const unit = m[3] || "d";
+  if (!Number.isFinite(val) || val < 0) return { ok: false };
+  if (val === 0) return { ok: true, seconds: 0, label: "lifetime", exact: true };
+
+  let mult = 86400;
+  let shortUnit = "d";
+  if (unit.startsWith("m")) {
+    mult = 60;
+    shortUnit = "m";
+  } else if (unit.startsWith("h")) {
+    mult = 3600;
+    shortUnit = "h";
+  }
+  const seconds = Math.floor(val * mult);
+  return {
+    ok: seconds > 0,
+    seconds,
+    label: `${val}${shortUnit}`,
+    exact: prefix === "=",
+  };
+}
+
+function formatRemaining(remSec) {
+  if (remSec <= 0) return "Expired";
+  if (remSec < 60) return `${remSec}s`;
+  if (remSec < 3600) return `${Math.ceil(remSec / 60)}m`;
+  if (remSec < 86400) {
+    const h = Math.floor(remSec / 3600);
+    const m = Math.floor((remSec % 3600) / 60);
+    return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  }
+  const d = Math.floor(remSec / 86400);
+  const h = Math.floor((remSec % 86400) / 3600);
+  return h > 0 ? `${d}d ${h}h` : `${d}d`;
+}
+
 function formatExpiry(expiresAt) {
   if (!expiresAt || expiresAt <= 0) return "♾ Lifetime";
-  const d = new Date(expiresAt * 1000).toISOString().slice(0, 10);
-  const days = Math.max(0, Math.ceil((expiresAt - Date.now() / 1000) / 86400));
-  return `${d} (${days}d left)`;
+  const rem = Math.floor(expiresAt - Date.now() / 1000);
+  const iso = new Date(expiresAt * 1000).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+  return `${iso} (${formatRemaining(rem)} left)`;
 }
 
 function formatShortExpiry(expiresAt) {
   if (!expiresAt || expiresAt <= 0) return "♾ Life";
-  const days = Math.max(0, Math.ceil((expiresAt - Date.now() / 1000) / 86400));
-  return `${days}d`;
+  const rem = Math.floor(expiresAt - Date.now() / 1000);
+  if (rem <= 0) return "Exp";
+  if (rem < 3600) return `${Math.ceil(rem / 60)}m`;
+  if (rem < 86400) return `${Math.ceil(rem / 3600)}h`;
+  return `${Math.ceil(rem / 86400)}d`;
 }
 
 function timeAgo(ts) {
@@ -107,6 +161,7 @@ function isRecordActive(rec, nowSec = Math.floor(Date.now() / 1000)) {
 
 function recordStateTag(rec, nowSec = Math.floor(Date.now() / 1000)) {
   if (!rec) return { icon: "⚪", label: "UNKNOWN", key: "other" };
+  if (rec.status === "disabled") return { icon: "⛔", label: "DISABLED", key: "disabled" };
   if (rec.status !== "active") return { icon: "🔴", label: "REVOKED", key: "revoked" };
   if (rec.expires_at && rec.expires_at > 0 && rec.expires_at <= nowSec) {
     return { icon: "🟠", label: "EXPIRED", key: "expired" };
@@ -139,7 +194,10 @@ async function getLicense(env, ip) {
   } catch {
     return { ok: false, reason: "corrupt", record: null };
   }
-  if (!rec || rec.status !== "active") {
+  if (!rec || rec.status === "disabled") {
+    return { ok: false, reason: "disabled", record: rec };
+  }
+  if (rec.status !== "active") {
     return { ok: false, reason: "revoked", record: rec };
   }
   const now = Math.floor(Date.now() / 1000);
@@ -149,10 +207,8 @@ async function getLicense(env, ip) {
   return { ok: true, reason: "active", record: rec };
 }
 
-async function putLicense(env, ip, days, note, addedBy) {
+async function putLicenseSeconds(env, ip, seconds, planLabel, note, addedBy, extendExisting = false) {
   const now = Math.floor(Date.now() / 1000);
-  const numDays = Number(days) || 0;
-  const expiresAt = numDays > 0 ? now + numDays * 86400 : 0;
   let existing = null;
   try {
     const rawOld = await env.ALYAN_LICENSES.get(`lic:${ip}`);
@@ -160,11 +216,25 @@ async function putLicense(env, ip, days, note, addedBy) {
   } catch {
     existing = null;
   }
-  const cleanNote = note !== undefined && note !== null ? String(note).trim() : (existing?.note || "");
+
+  let expiresAt = 0;
+  if (seconds > 0) {
+    const canExtend =
+      extendExisting &&
+      existing &&
+      existing.status === "active" &&
+      existing.expires_at &&
+      existing.expires_at > now;
+    const base = canExtend ? existing.expires_at : now;
+    expiresAt = base + Math.floor(seconds);
+  }
+
+  const cleanNote =
+    note !== undefined && note !== null ? String(note).trim() : (existing?.note || "");
   const rec = {
     ip,
     status: "active",
-    plan: numDays > 0 ? `${numDays}d` : "lifetime",
+    plan: planLabel || (expiresAt > 0 ? formatShortExpiry(expiresAt) : "lifetime"),
     note: cleanNote,
     created_at: existing?.created_at || now,
     updated_at: now,
@@ -257,6 +327,8 @@ async function tgCall(env, method, body) {
 }
 
 async function notifyUnapprovedAttempt(env, ip, reason, path, country) {
+  // Only alert admin for unknown/unapproved IPs (avoid alert spam when admin disables/revokes a VPS)
+  if (reason !== "unapproved") return;
   await recordRecentBlock(env, ip, reason, path, country);
   if (!env.TG_BOT_TOKEN || !env.TG_ADMIN_ID) return;
 
@@ -285,12 +357,12 @@ async function notifyUnapprovedAttempt(env, ip, reason, path, country) {
     reply_markup: {
       inline_keyboard: [
         [
-          { text: "⚡ 30 Days", callback_data: `act:app:30:${ip}` },
-          { text: "⚡ 1 Year", callback_data: `act:app:365:${ip}` },
+          { text: "⚡ 30 Days", callback_data: `act:app:30d:${ip}` },
+          { text: "⚡ 1 Year", callback_data: `act:app:365d:${ip}` },
           { text: "♾ Lifetime", callback_data: `act:app:0:${ip}` },
         ],
         [
-          { text: "🚫 Keep Blocked", callback_data: `act:rev:${ip}` },
+          { text: "⏱ Custom Time", callback_data: `wiz:time:${ip}` },
           { text: "🔥 Open Deck", callback_data: "nav:home" },
         ],
       ],
@@ -388,7 +460,7 @@ async function buildHomeView(env) {
     `🔒 <b>Source    :</b> <code>Private Vault Protected</code>\n` +
     `<code>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</code>\n` +
     `🟢 <b>Active VPS    :</b> <code>${String(active).padStart(2, "0")}</code>  <i>(♾ ${lifetime} · ⏳ ${timed})</i>\n` +
-    `🔴 <b>Revoked/Exp   :</b> <code>${String(blocked).padStart(2, "0")}</code>\n` +
+    `⛔ <b>Disabled/Exp  :</b> <code>${String(blocked).padStart(2, "0")}</code>\n` +
     `🚨 <b>Blocked Hits  :</b> <code>${String(blocks.length).padStart(2, "0")}</code>\n` +
     `<code>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</code>\n` +
     `💡 <i>Tip: Directly send any VPS IP (e.g. <code>1.2.3.4</code>) to open its instant control card!</i>\n` +
@@ -401,13 +473,16 @@ async function buildHomeView(env) {
     ],
     [
       { text: `🟢 Active (${active})`, callback_data: "nav:list:g:0" },
-      { text: `🚨 Blocked (${blocks.length})`, callback_data: "nav:blocks:0" },
+      { text: `⛔ Disabled/Exp (${blocked})`, callback_data: "nav:list:r:0" },
     ],
     [
+      { text: `🚨 Alerts (${blocks.length})`, callback_data: "nav:blocks:0" },
       { text: "🔍 Lookup IP", callback_data: "wiz:lookup" },
-      { text: "⚡ Commands", callback_data: "nav:help" },
     ],
-    [{ text: "🔄 Refresh Deck", callback_data: "nav:home" }],
+    [
+      { text: "⚡ Commands", callback_data: "nav:help" },
+      { text: "🔄 Refresh", callback_data: "nav:home" },
+    ],
   ];
 
   return { text, reply_markup: { inline_keyboard: keyboard } };
@@ -425,7 +500,7 @@ async function buildListView(env, filter = "a", page = 0) {
   const safePage = Math.max(0, Math.min(Number(page) || 0, totalPages - 1));
   const slice = items.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
 
-  const titles = { a: "ALL VPS LICENSES", g: "ACTIVE VPS LICENSES", r: "REVOKED / EXPIRED" };
+  const titles = { a: "ALL VPS LICENSES", g: "ACTIVE VPS LICENSES", r: "DISABLED / EXPIRED" };
   let body = "";
   if (!slice.length) {
     body = `<i>No VPS entries found in this filter.</i>\n`;
@@ -434,7 +509,7 @@ async function buildListView(env, filter = "a", page = 0) {
       .map((r) => {
         const st = recordStateTag(r, now);
         const note = r.note ? ` · ${escapeHtml(r.note.slice(0, 18))}` : "";
-        return `${st.icon} <code>${escapeHtml(r.ip)}</code>  <b>[${escapeHtml(formatShortExpiry(r.expires_at))}]</b>${note}`;
+        return `${st.icon} <code>${escapeHtml(r.ip)}</code>  <b>[${escapeHtml(st.key === "active" ? formatShortExpiry(r.expires_at) : st.label)}]</b>${note}`;
       })
       .join("\n");
   }
@@ -444,13 +519,13 @@ async function buildListView(env, filter = "a", page = 0) {
     `<code>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</code>\n` +
     `${body}\n` +
     `<code>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</code>\n` +
-    `<i>Tap any IP button below to manage, extend, or revoke:</i>`;
+    `<i>Tap any IP button below to manage, set custom time, or disable:</i>`;
 
   const keyboard = [
     [
       { text: filter === "a" ? "• All •" : "All", callback_data: "nav:list:a:0" },
       { text: filter === "g" ? "• 🟢 Active •" : "🟢 Active", callback_data: "nav:list:g:0" },
-      { text: filter === "r" ? "• 🔴 Blocked •" : "🔴 Blocked", callback_data: "nav:list:r:0" },
+      { text: filter === "r" ? "• ⛔ Off •" : "⛔ Off", callback_data: "nav:list:r:0" },
     ],
   ];
 
@@ -482,7 +557,7 @@ async function buildBlocksView(env, page = 0) {
 
   let body = "";
   if (!slice.length) {
-    body = `✅ <i>No blocked unapproved attempts logged right now.</i>\n`;
+    body = `✅ <i>No unapproved install attempts logged right now.</i>\n`;
   } else {
     body = slice
       .map((b) => {
@@ -492,11 +567,11 @@ async function buildBlocksView(env, page = 0) {
   }
 
   const text =
-    `🚨 <b>RECENT BLOCKED ATTEMPTS</b>  <i>(${blocks.length})</i>\n` +
+    `🚨 <b>UNAPPROVED INSTALL ATTEMPTS</b>  <i>(${blocks.length})</i>\n` +
     `<code>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</code>\n` +
     `${body}\n` +
     `<code>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</code>\n` +
-    `<i>Tap any IP to inspect or 1-tap approve it:</i>`;
+    `<i>Tap any IP to inspect or approve it:</i>`;
 
   const keyboard = [];
   for (const b of slice) {
@@ -533,19 +608,19 @@ async function buildIpCardView(env, ip) {
       `🌐 <b>IP Address :</b> <code>${escapeHtml(ip)}</code>\n` +
       `🛡 <b>Status     :</b> ⚪ <b>NOT IN DATABASE</b>\n` +
       `<code>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</code>\n` +
-      `<i>Choose a plan below to approve this VPS instantly:</i>`;
+      `<i>Choose preset or Custom Time (e.g. 5min, 1hr, 1d):</i>`;
 
     return {
       text,
       reply_markup: {
         inline_keyboard: [
           [
-            { text: "✅ 7 Days", callback_data: `act:app:7:${ip}` },
-            { text: "✅ 30 Days", callback_data: `act:app:30:${ip}` },
+            { text: "✅ 1 Day", callback_data: `act:app:1d:${ip}` },
+            { text: "✅ 30 Days", callback_data: `act:app:30d:${ip}` },
           ],
           [
-            { text: "✅ 1 Year", callback_data: `act:app:365:${ip}` },
             { text: "♾ Lifetime", callback_data: `act:app:0:${ip}` },
+            { text: "⏱ Custom Time", callback_data: `wiz:time:${ip}` },
           ],
           [
             { text: "📋 All Licenses", callback_data: "nav:list:a:0" },
@@ -572,17 +647,25 @@ async function buildIpCardView(env, ip) {
   const keyboard = [];
   if (st.key === "active") {
     keyboard.push([
-      { text: "➕ 30d", callback_data: `act:ext:30:${ip}` },
-      { text: "➕ 90d", callback_data: `act:ext:90:${ip}` },
-      { text: "♾ Lifetime", callback_data: `act:app:0:${ip}` },
+      { text: "➕ 30d", callback_data: `act:ext:30d:${ip}` },
+      { text: "➕ 1hr", callback_data: `act:ext:1h:${ip}` },
+      { text: "⏱ Custom Time", callback_data: `wiz:time:${ip}` },
     ]);
     keyboard.push([
+      { text: "♾ Lifetime", callback_data: `act:app:0:${ip}` },
       { text: "📝 Edit Note", callback_data: `wiz:note:${ip}` },
-      { text: "🚫 Revoke Access", callback_data: `act:rev:${ip}` },
+    ]);
+    keyboard.push([
+      { text: "⛔ Disable VPS", callback_data: `act:dis:${ip}` },
+      { text: "🗑 Delete", callback_data: `act:del:${ip}` },
     ]);
   } else {
     keyboard.push([
-      { text: "♻️ Activate 30d", callback_data: `act:app:30:${ip}` },
+      { text: "✅ Enable VPS", callback_data: `act:enb:${ip}` },
+      { text: "⏱ Custom Time", callback_data: `wiz:time:${ip}` },
+    ]);
+    keyboard.push([
+      { text: "♻️ 30 Days", callback_data: `act:app:30d:${ip}` },
       { text: "♾ Lifetime", callback_data: `act:app:0:${ip}` },
     ]);
     keyboard.push([
@@ -602,13 +685,13 @@ function buildHelpView() {
   const text =
     `⚡ <b>FLAME BOT QUICK COMMANDS</b>\n` +
     `<code>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</code>\n` +
-    `• <b>Instant Card:</b> Just send any IP (e.g. <code>1.2.3.4</code>)\n` +
-    `• <code>/start</code> — Open Interactive Command Deck\n` +
-    `• <code>/list</code> — Open Interactive License Directory\n` +
-    `• <code>/approve &lt;IP&gt; [days|lifetime] [note]</code>\n` +
-    `• <code>/extend &lt;IP&gt; &lt;days&gt;</code>\n` +
-    `• <code>/revoke &lt;IP&gt;</code>\n` +
-    `• <code>/check &lt;IP&gt;</code>\n` +
+    `• <b>Instant Card:</b> Send any IP (e.g. <code>1.2.3.4</code>)\n` +
+    `• <code>/start</code> — Open Command Deck\n` +
+    `• <code>/list</code> — Interactive VPS Directory\n` +
+    `• <code>/approve &lt;IP&gt; [5min|1hr|30d|lifetime] [note]</code>\n` +
+    `• <code>/extend &lt;IP&gt; &lt;5min|1hr|30d&gt;</code>\n` +
+    `• <code>/revoke &lt;IP&gt;</code> — Disable VPS access\n` +
+    `• <code>/check &lt;IP&gt;</code> — Open VPS Control Card\n` +
     `<code>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</code>`;
   return {
     text,
@@ -743,59 +826,87 @@ async function handleTelegramUpdate(env, update) {
             },
           });
         }
+      } else if (step === "time") {
+        const ip = parts.slice(2).join(":");
+        if (isValidIp(ip)) {
+          await setWizard(env, chatId, { mode: "await_custom_time", ip, msgId });
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cb.id });
+          await editOrSendView(env, chatId, msgId, {
+            text:
+              `⏱ <b>CUSTOM TIME FOR</b> <code>${escapeHtml(ip)}</code>\n` +
+              `<code>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</code>\n` +
+              `Send time to add (or prefix <code>=</code> to set fresh from now):\n\n` +
+              `• <b>Minutes:</b> <code>5min</code>, <code>6min</code>, <code>30min</code>\n` +
+              `• <b>Hours:</b>   <code>1hr</code>, <code>6hr</code>, <code>12hr</code>\n` +
+              `• <b>Days:</b>    <code>1d</code>, <code>7d</code>, <code>30d</code>\n` +
+              `• <b>Reset:</b>   <code>=5min</code> or <code>lifetime</code>`,
+            reply_markup: {
+              inline_keyboard: [[{ text: "❌ Cancel", callback_data: `card:${ip}` }]],
+            },
+          });
+        }
       }
       return jsonResp({ ok: true });
     }
 
     if (ns === "act") {
       const action = parts[1];
-      if (action === "app" && parts.length >= 4) {
-        const days = Number(parts[2]) || 0;
+      if ((action === "app" || action === "ext") && parts.length >= 4) {
+        const dur = parseDurationSpec(parts[2]);
         const ip = parts.slice(3).join(":");
-        if (isValidIp(ip)) {
-          const rec = await putLicense(env, ip, days, undefined, "tg_ui");
+        if (isValidIp(ip) && dur.ok) {
+          const rec = await putLicenseSeconds(
+            env,
+            ip,
+            dur.seconds,
+            dur.label,
+            undefined,
+            "tg_ui",
+            action === "ext"
+          );
           await tgCall(env, "answerCallbackQuery", {
             callback_query_id: cb.id,
-            text: `✅ Approved ${ip} (${formatExpiry(rec.expires_at)})`,
+            text: `✅ ${action === "ext" ? "Updated" : "Approved"} ${ip} (${formatShortExpiry(rec.expires_at)})`,
           });
           await editOrSendView(env, chatId, msgId, await buildIpCardView(env, ip));
         }
-      } else if (action === "ext" && parts.length >= 4) {
-        const addDays = Number(parts[2]) || 30;
-        const ip = parts.slice(3).join(":");
-        if (isValidIp(ip)) {
-          const raw = await env.ALYAN_LICENSES.get(`lic:${ip}`);
-          const now = Math.floor(Date.now() / 1000);
-          if (!raw) {
-            await putLicense(env, ip, addDays, "", "tg_ext");
-          } else {
-            const rec = JSON.parse(raw);
-            const base = rec.expires_at && rec.expires_at > now ? rec.expires_at : now;
-            rec.status = "active";
-            rec.expires_at = base + addDays * 86400;
-            rec.plan = `${Math.ceil((rec.expires_at - now) / 86400)}d`;
-            rec.updated_at = now;
-            await env.ALYAN_LICENSES.put(`lic:${ip}`, JSON.stringify(rec));
-          }
-          await tgCall(env, "answerCallbackQuery", {
-            callback_query_id: cb.id,
-            text: `⏳ Extended ${ip} (+${addDays}d)`,
-          });
-          await editOrSendView(env, chatId, msgId, await buildIpCardView(env, ip));
-        }
-      } else if (action === "rev" && parts.length >= 3) {
+      } else if ((action === "dis" || action === "rev") && parts.length >= 3) {
         const ip = parts.slice(2).join(":");
         if (isValidIp(ip)) {
+          const newStatus = action === "dis" ? "disabled" : "revoked";
           const raw = await env.ALYAN_LICENSES.get(`lic:${ip}`);
           if (raw) {
             const rec = JSON.parse(raw);
-            rec.status = "revoked";
+            rec.status = newStatus;
             rec.updated_at = Math.floor(Date.now() / 1000);
             await env.ALYAN_LICENSES.put(`lic:${ip}`, JSON.stringify(rec));
           }
           await tgCall(env, "answerCallbackQuery", {
             callback_query_id: cb.id,
-            text: `🚫 Revoked ${ip}`,
+            text: `⛔ ${ip} Disabled — Panel & VPN stop within ~60s`,
+          });
+          await editOrSendView(env, chatId, msgId, await buildIpCardView(env, ip));
+        }
+      } else if (action === "enb" && parts.length >= 3) {
+        const ip = parts.slice(2).join(":");
+        if (isValidIp(ip)) {
+          const raw = await env.ALYAN_LICENSES.get(`lic:${ip}`);
+          const now = Math.floor(Date.now() / 1000);
+          if (!raw) {
+            await putLicenseSeconds(env, ip, 30 * 86400, "30d", undefined, "tg_enable", false);
+          } else {
+            const rec = JSON.parse(raw);
+            rec.status = "active";
+            if (rec.expires_at && rec.expires_at > 0 && rec.expires_at <= now) {
+              rec.expires_at = now + 30 * 86400;
+              rec.plan = "30d";
+            }
+            rec.updated_at = now;
+            await env.ALYAN_LICENSES.put(`lic:${ip}`, JSON.stringify(rec));
+          }
+          await tgCall(env, "answerCallbackQuery", {
+            callback_query_id: cb.id,
+            text: `✅ Enabled ${ip}`,
           });
           await editOrSendView(env, chatId, msgId, await buildIpCardView(env, ip));
         }
@@ -823,10 +934,10 @@ async function handleTelegramUpdate(env, update) {
 
     // Backwards-compatible support for any older alert buttons (app:<ip>:<days> / rev:<ip>)
     if (ns === "app" && parts.length >= 3) {
-      const days = Number(parts[parts.length - 1]) || 0;
+      const dur = parseDurationSpec(parts[parts.length - 1]);
       const ip = parts.slice(1, -1).join(":");
-      if (isValidIp(ip)) {
-        await putLicense(env, ip, days, undefined, "tg_btn");
+      if (isValidIp(ip) && dur.ok) {
+        await putLicenseSeconds(env, ip, dur.seconds, dur.label, undefined, "tg_btn", false);
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cb.id, text: `Approved ${ip}` });
         await editOrSendView(env, chatId, msgId, await buildIpCardView(env, ip));
       }
@@ -836,11 +947,11 @@ async function handleTelegramUpdate(env, update) {
         const raw = await env.ALYAN_LICENSES.get(`lic:${ip}`);
         if (raw) {
           const rec = JSON.parse(raw);
-          rec.status = "revoked";
+          rec.status = "disabled";
           rec.updated_at = Math.floor(Date.now() / 1000);
           await env.ALYAN_LICENSES.put(`lic:${ip}`, JSON.stringify(rec));
         }
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cb.id, text: `Revoked ${ip}` });
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cb.id, text: `Disabled ${ip}` });
         await editOrSendView(env, chatId, msgId, await buildIpCardView(env, ip));
       }
     }
@@ -857,7 +968,6 @@ async function handleTelegramUpdate(env, update) {
   const tokens = text.split(/\s+/);
   const cmd = tokens[0].split("@")[0].toLowerCase();
 
-  // Check active wizard state if not starting with /
   if (!text.startsWith("/")) {
     const wiz = await getWizard(env, chatId);
     if (wiz && (wiz.mode === "await_approve_ip" || wiz.mode === "await_lookup_ip")) {
@@ -870,8 +980,7 @@ async function handleTelegramUpdate(env, update) {
         return jsonResp({ ok: true });
       }
       await clearWizard(env, chatId);
-      const card = await buildIpCardView(env, text);
-      await editOrSendView(env, chatId, null, card);
+      await editOrSendView(env, chatId, null, await buildIpCardView(env, text));
       return jsonResp({ ok: true });
     }
     if (wiz && wiz.mode === "await_note" && wiz.ip) {
@@ -886,7 +995,29 @@ async function handleTelegramUpdate(env, update) {
       await editOrSendView(env, chatId, null, await buildIpCardView(env, wiz.ip));
       return jsonResp({ ok: true });
     }
-    // Convenience: sending any raw IPv4 directly opens its Interactive Control Card!
+    if (wiz && wiz.mode === "await_custom_time" && wiz.ip) {
+      const dur = parseDurationSpec(text);
+      if (!dur.ok) {
+        await tgCall(env, "sendMessage", {
+          chat_id: chatId,
+          text: "❌ Invalid time format. Examples: <code>5min</code>, <code>6min</code>, <code>1hr</code>, <code>1d</code>, <code>=5min</code>, or <code>lifetime</code>.",
+          parse_mode: "HTML",
+        });
+        return jsonResp({ ok: true });
+      }
+      await clearWizard(env, chatId);
+      await putLicenseSeconds(
+        env,
+        wiz.ip,
+        dur.seconds,
+        dur.label,
+        undefined,
+        "tg_custom_time",
+        !dur.exact
+      );
+      await editOrSendView(env, chatId, null, await buildIpCardView(env, wiz.ip));
+      return jsonResp({ ok: true });
+    }
     if (isValidIp(text)) {
       await editOrSendView(env, chatId, null, await buildIpCardView(env, text));
       return jsonResp({ ok: true });
@@ -921,25 +1052,24 @@ async function handleTelegramUpdate(env, update) {
     if (!isValidIp(ip)) {
       await tgCall(env, "sendMessage", {
         chat_id: chatId,
-        text: "❌ Usage: <code>/approve &lt;IP&gt; [days|lifetime] [note]</code>",
+        text: "❌ Usage: <code>/approve &lt;IP&gt; [5min|1hr|30d|lifetime] [note]</code>",
         parse_mode: "HTML",
       });
       return jsonResp({ ok: true });
     }
-    let days = 30;
+    let dur = { ok: true, seconds: 30 * 86400, label: "30d" };
     let noteStart = 2;
-    const arg2 = (tokens[2] || "").toLowerCase();
-    if (arg2 === "lifetime" || arg2 === "life" || arg2 === "0") {
-      days = 0;
-      noteStart = 3;
-    } else if (/^\d+$/.test(arg2)) {
-      days = Number(arg2);
-      noteStart = 3;
+    if (tokens[2]) {
+      const parsed = parseDurationSpec(tokens[2]);
+      if (parsed.ok) {
+        dur = parsed;
+        noteStart = 3;
+      }
     }
     const note = tokens.slice(noteStart).join(" ");
-    await putLicense(env, ip, days, note || undefined, "tg_cmd");
+    await putLicenseSeconds(env, ip, dur.seconds, dur.label, note || undefined, "tg_cmd", false);
     await editOrSendView(env, chatId, null, await buildIpCardView(env, ip));
-  } else if (cmd === "/revoke") {
+  } else if (cmd === "/revoke" || cmd === "/disable") {
     const ip = tokens[1] || "";
     if (!isValidIp(ip)) {
       await tgCall(env, "sendMessage", {
@@ -952,35 +1082,23 @@ async function handleTelegramUpdate(env, update) {
     const raw = await env.ALYAN_LICENSES.get(`lic:${ip}`);
     if (raw) {
       const rec = JSON.parse(raw);
-      rec.status = "revoked";
+      rec.status = "disabled";
       rec.updated_at = Math.floor(Date.now() / 1000);
       await env.ALYAN_LICENSES.put(`lic:${ip}`, JSON.stringify(rec));
     }
     await editOrSendView(env, chatId, null, await buildIpCardView(env, ip));
   } else if (cmd === "/extend") {
     const ip = tokens[1] || "";
-    const addDays = Number(tokens[2] || "");
-    if (!isValidIp(ip) || !Number.isFinite(addDays) || addDays <= 0) {
+    const dur = parseDurationSpec(tokens[2] || "");
+    if (!isValidIp(ip) || !dur.ok || dur.seconds <= 0) {
       await tgCall(env, "sendMessage", {
         chat_id: chatId,
-        text: "❌ Usage: <code>/extend &lt;IP&gt; &lt;days&gt;</code>",
+        text: "❌ Usage: <code>/extend &lt;IP&gt; &lt;5min|1hr|30d&gt;</code>",
         parse_mode: "HTML",
       });
       return jsonResp({ ok: true });
     }
-    const raw = await env.ALYAN_LICENSES.get(`lic:${ip}`);
-    const now = Math.floor(Date.now() / 1000);
-    if (!raw) {
-      await putLicense(env, ip, addDays, "", "tg_extend");
-    } else {
-      const rec = JSON.parse(raw);
-      const base = rec.expires_at && rec.expires_at > now ? rec.expires_at : now;
-      rec.status = "active";
-      rec.expires_at = base + Math.floor(addDays) * 86400;
-      rec.plan = `${Math.ceil((rec.expires_at - now) / 86400)}d`;
-      rec.updated_at = now;
-      await env.ALYAN_LICENSES.put(`lic:${ip}`, JSON.stringify(rec));
-    }
+    await putLicenseSeconds(env, ip, dur.seconds, dur.label, undefined, "tg_extend", !dur.exact);
     await editOrSendView(env, chatId, null, await buildIpCardView(env, ip));
   }
 
@@ -1034,7 +1152,7 @@ export default {
         plan: res.record.plan || "standard",
         iat: now,
         exp: res.record.expires_at || 0,
-        refresh_at: now + 3600,
+        refresh_at: now + 300,
       });
       const sig = await signPayload(payloadStr, env.ED25519_PKCS8_B64);
       return jsonResp({ payload: payloadStr, sig, ip });
