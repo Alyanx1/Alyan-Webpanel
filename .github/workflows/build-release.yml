@@ -45,6 +45,7 @@ jobs:
 
   build_arm64:
     runs-on: ubuntu-22.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -86,16 +87,16 @@ jobs:
             dist/alyan-bundle-linux-arm64.tar.gz
             dist/alyan-bundle-linux-arm64.tar.gz.sha256
 
-  publish_public_release:
-    needs: [ build_amd64, build_arm64 ]
+  publish_amd64_release:
+    needs: [ build_amd64 ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: dist_all
-          merge-multiple: true
+          name: alyan-bundle-linux-amd64
+          path: dist_amd64
 
-      - name: Publish install.sh to public Alyan-Flame-Web-Panel & bundles to private repo release
+      - name: Publish install.sh to public Alyan-Flame-Web-Panel & amd64 bundle to private release
         env:
           DIST_GH_TOKEN: ${{ secrets.DIST_GH_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -107,7 +108,7 @@ jobs:
           git config --global user.email "noreply@users.noreply.github.com"
 
           GH_TOKEN="$DIST_GH_TOKEN" git clone "https://x-access-token:${DIST_GH_TOKEN}@github.com/${DIST_REPO}.git" pub_repo
-          cp -f dist_all/install.sh pub_repo/install.sh
+          cp -f dist_amd64/install.sh pub_repo/install.sh
           chmod +x pub_repo/install.sh
 
           printf '%s\n' \
@@ -141,7 +142,30 @@ jobs:
           fi
 
           gh release upload latest -R "${PRIV_REPO}" --clobber \
-            dist_all/alyan-bundle-linux-amd64.tar.gz \
-            dist_all/alyan-bundle-linux-amd64.tar.gz.sha256 \
-            dist_all/alyan-bundle-linux-arm64.tar.gz \
-            dist_all/alyan-bundle-linux-arm64.tar.gz.sha256
+            dist_amd64/alyan-bundle-linux-amd64.tar.gz \
+            dist_amd64/alyan-bundle-linux-amd64.tar.gz.sha256
+
+  publish_arm64_release:
+    needs: [ build_arm64 ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: alyan-bundle-linux-arm64
+          path: dist_arm64
+
+      - name: Upload arm64 bundle to private release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRIV_REPO: ${{ github.repository }}
+        run: |
+          set -Eeuo pipefail
+          export GH_TOKEN="$GITHUB_TOKEN"
+          if ! gh release view latest -R "${PRIV_REPO}" >/dev/null 2>&1; then
+            gh release create latest -R "${PRIV_REPO}" \
+              --title "Alyan-Webpanel Protected Release (Private Assets)" \
+              --notes "Auto-compiled stripped native ELF runtime (amd64 + arm64) served via Cloudflare License Gate."
+          fi
+          gh release upload latest -R "${PRIV_REPO}" --clobber \
+            dist_arm64/alyan-bundle-linux-arm64.tar.gz \
+            dist_arm64/alyan-bundle-linux-arm64.tar.gz.sha256
