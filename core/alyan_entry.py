@@ -17,16 +17,26 @@ def dispatch() -> None:
         invoked = invoked[:-4]
 
     mode = os.environ.get("ALYAN_ENTRYPOINT", "").strip().lower() or invoked
+    import license_guard
     if mode in ("alyan-ctl", "ctl"):
+        is_init = "init" in sys.argv[1:6]
+        if not license_guard.enforce_license(allow_network=is_init or not os.path.exists(license_guard.LICENSE_FILE), force_refresh=is_init):
+            sys.exit(2)
         import alyan_ctl
         alyan_ctl.main()
     elif mode in ("alyan-panel", "panel"):
+        if not license_guard.enforce_license(allow_network=True):
+            sys.exit(2)
         import alyan_panel
         alyan_panel.run_server()
     elif mode in ("alyan-guard", "guard"):
+        if not license_guard.enforce_license(allow_network=True):
+            sys.exit(2)
         import alyan_guard
         alyan_guard.main()
     elif mode in ("alyan-wsd", "wsd"):
+        if not license_guard.enforce_license(allow_network=True):
+            sys.exit(2)
         import asyncio
         import alyan_wsd
         try:
@@ -34,6 +44,8 @@ def dispatch() -> None:
         except KeyboardInterrupt:
             pass
     elif mode in ("alyan-bot", "bot"):
+        if not license_guard.enforce_license(allow_network=True):
+            sys.exit(2)
         import asyncio
         import alyan_bot
         asyncio.run(alyan_bot.main())

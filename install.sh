@@ -13,7 +13,8 @@ export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 ALYAN_VERSION="1.0.0"
 DIST_REPO="${ALYAN_DIST_REPO:-Alyanx1/Alyan-Flame-Web-Panel}"
-DIST_URL="${ALYAN_DIST_URL:-https://github.com/${DIST_REPO}/releases/latest/download}"
+GATE_URL="${ALYAN_GATE_URL:-https://alyan-gate.alyan-panel-gate.workers.dev}"
+DIST_URL="${ALYAN_DIST_URL:-${GATE_URL}/gate/bundle}"
 DIST_RAW_URL="${ALYAN_DIST_RAW:-https://raw.githubusercontent.com/${DIST_REPO}/main}"
 INSTALL_DIR="/opt/alyan"
 ETC_DIR="/etc/alyan"
@@ -115,6 +116,41 @@ preflight_check() {
   esac
 }
 
+verify_vps_license() {
+  mkdir -p "$ETC_DIR"
+  local tmp_lic="/tmp/alyan-lic.json"
+  rm -f "$tmp_lic"
+  local http_code
+  http_code=$(curl -4 -sS --max-time 15 -o "$tmp_lic" -w "%{http_code}" "${GATE_URL}/gate/license" || echo "000")
+  if [[ "$http_code" == "200" ]] && grep -q '"sig"' "$tmp_lic" && grep -q '"payload"' "$tmp_lic"; then
+    local lic_ip
+    lic_ip=$(sed -n 's/.*"ip":"\([^"]*\)".*/\1/p' "$tmp_lic" | head -n1 || true)
+    install -m 0644 "$tmp_lic" "${ETC_DIR}/license.json"
+    if [[ -n "$lic_ip" ]]; then
+      printf '%s\n' "$lic_ip" > /run/alyan-pubip
+      chmod 0644 /run/alyan-pubip
+    fi
+    rm -f "$tmp_lic"
+    echo -e "  ${C_OK}✔ License Verified:${C_RST} ${C_WHT}${lic_ip:-approved}${C_RST}"
+    return 0
+  fi
+
+  local vps_ip="${PUB_IP:-}"
+  if [[ -z "$vps_ip" ]]; then
+    vps_ip=$(curl -4 -fsSL --max-time 6 "${GATE_URL}/gate/whoami" 2>/dev/null | sed -n 's/.*"ip":"\([^"]*\)".*/\1/p' | head -n1 || true)
+  fi
+  vps_ip="${vps_ip:-unknown}"
+  rm -f "$tmp_lic"
+  echo ""
+  echo -e "${C_RED}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_RST}"
+  echo -e "  ${C_ERR}✖ LICENSE BLOCKED (HTTP ${http_code})${C_RST}"
+  echo -e "  ${C_WHT}Your VPS IP (${C_AMB}${vps_ip}${C_WHT}) is NOT approved to install or run Alyan Webpanel.${C_RST}"
+  echo -e "  ${C_GRY}Send this VPS IP (${C_AMB}${vps_ip}${C_GRY}) to the admin for approval, then re-run.${C_RST}"
+  echo -e "${C_RED}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_RST}"
+  echo ""
+  exit 1
+}
+
 # ─── Helper: Deploy Protected Compiled Bundle (Zero .py Source on Target) ───
 FORCE_REMOTE_UPDATE="${FORCE_REMOTE_UPDATE:-0}"
 deploy_project_files() {
@@ -136,8 +172,8 @@ deploy_project_files() {
   elif [[ -n "$script_dir" && -f "${script_dir}/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz" ]]; then
     tar -xzf "${script_dir}/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz" -C "$stage"
   else
-    curl -fsSL "${DIST_URL}/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz" -o "$pkg_tgz"
-    if curl -fsSL "${DIST_URL}/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz.sha256" -o "$pkg_sha" 2>/dev/null; then
+    curl -4fsSL "${DIST_URL}/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz" -o "$pkg_tgz"
+    if curl -4fsSL "${DIST_URL}/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz.sha256" -o "$pkg_sha" 2>/dev/null; then
       local exp_sum act_sum
       exp_sum="$(awk '{print $1}' "$pkg_sha")"
       act_sum="$(sha256sum "$pkg_tgz" | awk '{print $1}')"
@@ -218,6 +254,7 @@ if [[ "${1:-}" == "--update" ]]; then
   FORCE_REMOTE_UPDATE="1"
   preflight_check
   flame_banner
+  verify_vps_license
   section_hdr "UPDATE" "Applying Live Alyan Webpanel Wire-Speed Hot-Update"
   systemctl stop alyan-panel alyan-bot alyan-qos 2>/dev/null || true
   systemctl disable alyan-qos 2>/dev/null || true
@@ -281,6 +318,7 @@ DEF_IFACE=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="
 DEF_IFACE="${DEF_IFACE:-eth0}"
 
 echo -e "  ${C_GRY}Node IP   :${C_RST} ${C_WHT}${C_BOLD}${PUB_IP}${C_RST}   ${C_GRY}OS :${C_RST} ${C_WHT}${PRETTY_NAME}${C_RST}   ${C_GRY}NIC :${C_RST} ${C_AMB}${DEF_IFACE}${C_RST}"
+verify_vps_license
 
 # ─── STEP 1: Basic System Packages & Dependencies ────────────────────────────
 section_hdr "1/5" "Igniting Base System & Core Dependencies"

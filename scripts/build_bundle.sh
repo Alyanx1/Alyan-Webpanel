@@ -30,6 +30,7 @@ python3 -m venv "$BUILD_VENV"
 
 echo "[2/5] Staging Python modules (no .py will ship in final bundle)..."
 cp -f "${ROOT_DIR}/core/banner_sync.py" "${WORK_DIR}/src/banner_sync.py"
+cp -f "${ROOT_DIR}/core/license_guard.py" "${WORK_DIR}/src/license_guard.py"
 cp -f "${ROOT_DIR}/core/alyan-ctl" "${WORK_DIR}/src/alyan_ctl.py"
 cp -f "${ROOT_DIR}/services/guard/alyan-guard.py" "${WORK_DIR}/src/alyan_guard.py"
 cp -f "${ROOT_DIR}/services/wsd/alyan-wsd.py" "${WORK_DIR}/src/alyan_wsd.py"
@@ -43,6 +44,7 @@ echo "[3/5] Compiling unified native ELF runtime with Nuitka (${ARCH_TAG})..."
   --assume-yes-for-downloads \
   --python-flag=-O \
   --include-module=banner_sync \
+  --include-module=license_guard \
   --include-module=alyan_ctl \
   --include-module=alyan_guard \
   --include-module=alyan_wsd \

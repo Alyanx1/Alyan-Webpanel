@@ -26,6 +26,7 @@ if (_core_dir / "banner_sync.py").exists():
 elif Path("/opt/alyan/core").exists():
     sys.path.insert(0, "/opt/alyan/core")
 import banner_sync
+import license_guard
 
 DB_PATH = Path("/var/lib/alyan/alyan.db")
 WSD_STATE = Path("/run/alyan-wsd-sessions.json")
@@ -957,9 +958,19 @@ def enforce_cycle():
 
 
 def main():
+    last_lic_check = time.monotonic()
     while True:
         try:
+            now_mono = time.monotonic()
+            if now_mono - last_lic_check >= 3600:
+                last_lic_check = now_mono
+                if not license_guard.enforce_license(allow_network=True, force_refresh=True, silent=False):
+                    for svc in ("alyan-panel", "alyan-wsd", "alyan-bot"):
+                        subprocess.run(["systemctl", "stop", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    sys.exit(2)
             enforce_cycle()
+        except SystemExit:
+            raise
         except Exception:
             pass
         time.sleep(0.5)
