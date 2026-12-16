@@ -12,7 +12,9 @@ set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 ALYAN_VERSION="1.0.0"
-DIST_URL="${ALYAN_DIST_URL:-https://a.alyan08.com/dist}"
+DIST_REPO="${ALYAN_DIST_REPO:-Alyanx1/Alyan-Flame-Web-Panel}"
+DIST_URL="${ALYAN_DIST_URL:-https://github.com/${DIST_REPO}/releases/latest/download}"
+DIST_RAW_URL="${ALYAN_DIST_RAW:-https://raw.githubusercontent.com/${DIST_REPO}/main}"
 INSTALL_DIR="/opt/alyan"
 ETC_DIR="/etc/alyan"
 VAR_DIR="/var/lib/alyan"
@@ -183,7 +185,7 @@ deploy_project_files() {
   ln -sf "${INSTALL_DIR}/cli/menu.sh" /usr/local/bin/menu
   cat >/usr/local/bin/alyan-update <<UPDSCRIPT
 #!/usr/bin/env bash
-exec bash <(curl -fsSL "${DIST_URL}/install.sh?ts=\$(date +%s)" | tr -d '\r') --update
+exec bash <(curl -fsSL "${DIST_RAW_URL}/install.sh?ts=\$(date +%s)" | tr -d '\r') --update
 UPDSCRIPT
   chmod +x /usr/local/bin/alyan-update
 }

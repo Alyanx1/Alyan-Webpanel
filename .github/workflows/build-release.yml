@@ -1,4 +1,4 @@
-name: Build Protected Binary Bundles (amd64 + arm64)
+name: Build & Publish Encrypted Release (amd64 + arm64)
 
 on:
   push:
@@ -67,9 +67,8 @@ jobs:
             dist/alyan-bundle-linux-arm64.tar.gz
             dist/alyan-bundle-linux-arm64.tar.gz.sha256
 
-  publish_dist:
+  publish_public_release:
     needs: [ build_amd64, build_arm64 ]
-    if: ${{ vars.DIST_HOST != '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -77,14 +76,50 @@ jobs:
           path: dist_all
           merge-multiple: true
 
-      - name: Upload compiled bundles to Master Distribution VPS
+      - name: Publish install.sh & compiled bundles to public Alyan-Flame-Web-Panel repo
         env:
-          SSH_KEY: ${{ secrets.DIST_SSH_KEY }}
-          DIST_HOST: ${{ vars.DIST_HOST }}
-          DIST_PORT: ${{ vars.DIST_PORT || '22' }}
-          DIST_USER: ${{ vars.DIST_USER || 'root' }}
+          GH_TOKEN: ${{ secrets.DIST_GH_TOKEN }}
+          DIST_REPO: Alyanx1/Alyan-Flame-Web-Panel
         run: |
-          mkdir -p ~/.ssh
-          echo "$SSH_KEY" > ~/.ssh/id_dist
-          chmod 600 ~/.ssh/id_dist
-          scp -o StrictHostKeyChecking=no -P "$DIST_PORT" -i ~/.ssh/id_dist dist_all/* "${DIST_USER}@${DIST_HOST}:/var/www/alyan-dist/"
+          set -Eeuo pipefail
+          git config --global user.name "Alyanx1"
+          git config --global user.email "noreply@users.noreply.github.com"
+
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${DIST_REPO}.git" pub_repo
+          cp -f dist_all/install.sh pub_repo/install.sh
+          chmod +x pub_repo/install.sh
+
+          printf '%s\n' \
+            '# 🔥 Alyan-Flame-Web-Panel' \
+            '' \
+            'High-speed protected SSH / WebSocket (`/alyan`) / Dropbear / Xray (VLESS · VMess · Trojan) / BBR+FQ Tunneling Stack & Inferno Webpanel (**Ubuntu 22.04+ · x86_64 & ARM64**).' \
+            '' \
+            '## Install' \
+            '```bash' \
+            'bash <(curl -fsSL https://raw.githubusercontent.com/Alyanx1/Alyan-Flame-Web-Panel/main/install.sh | tr -d '\''\r'\'')' \
+            '```' \
+            '' \
+            '## Live Update (Keeps existing users, SSL & DB intact)' \
+            '```bash' \
+            'alyan-update' \
+            '```' > pub_repo/README.md
+
+          cd pub_repo
+          git add install.sh README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "Update protected binary installer (${GITHUB_SHA::7})"
+            git push origin main
+          fi
+          cd ..
+
+          if ! gh release view latest -R "${DIST_REPO}" >/dev/null 2>&1; then
+            gh release create latest -R "${DIST_REPO}" \
+              --title "Alyan-Flame-Web-Panel (Latest Protected Release)" \
+              --notes "Auto-compiled stripped native ELF runtime (amd64 + arm64) & obfuscated UI."
+          fi
+
+          gh release upload latest -R "${DIST_REPO}" --clobber \
+            dist_all/alyan-bundle-linux-amd64.tar.gz \
+            dist_all/alyan-bundle-linux-amd64.tar.gz.sha256 \
+            dist_all/alyan-bundle-linux-arm64.tar.gz \
+            dist_all/alyan-bundle-linux-arm64.tar.gz.sha256
