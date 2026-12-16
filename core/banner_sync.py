@@ -341,6 +341,7 @@ def ensure_openssh_banner_infra() -> bool:
         "AllowTcpForwarding yes\n"
         "PermitTunnel yes\n"
         "X11Forwarding no\n"
+        "LoginGraceTime 20\n"
         "MaxStartups 500:30:1000\n"
         "MaxSessions 200\n"
         "Compression no\n"

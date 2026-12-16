@@ -154,6 +154,7 @@ deploy_project_files() {
   cp -a "${stage}/runtime" "${INSTALL_DIR}/runtime.new"
   rm -rf "${INSTALL_DIR}/runtime"
   mv "${INSTALL_DIR}/runtime.new" "${INSTALL_DIR}/runtime"
+  chown -R root:root "${INSTALL_DIR}/runtime"
   chmod -R a+rX "${INSTALL_DIR}/runtime"
   chmod 0755 "${INSTALL_DIR}/runtime/alyan-runtime.bin"
 

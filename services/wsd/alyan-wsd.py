@@ -23,15 +23,16 @@ TARGET_HOST = os.environ.get("ALYAN_SSH_TARGET_HOST", "127.0.0.1")
 TARGET_PORT = int(os.environ.get("ALYAN_SSH_TARGET_PORT", "109"))
 DYNAMIC_SSH_PORT = int(os.environ.get("ALYAN_SSH_DYNAMIC_PORT", "2222"))
 BANNER_MODE_FILE = Path("/run/alyan-banner-mode")
+ALYAN_SSHD_CONF = Path("/etc/alyan/alyan_sshd_config")
 STATE_FILE = Path("/run/alyan-wsd-sessions.json")
-_MODE_CACHE = {"ts": 0.0, "port": TARGET_PORT}
+_MODE_CACHE = {"ts": 0.0, "port": DYNAMIC_SSH_PORT}
 
 
 def resolve_ssh_target_port() -> int:
     now = time.monotonic()
     if now - _MODE_CACHE["ts"] < 1.0:
         return int(_MODE_CACHE["port"])
-    port = TARGET_PORT
+    port = DYNAMIC_SSH_PORT if ALYAN_SSHD_CONF.exists() else TARGET_PORT
     try:
         if BANNER_MODE_FILE.exists() and BANNER_MODE_FILE.read_text(encoding="utf-8", errors="ignore").strip() == "dynamic":
             port = DYNAMIC_SSH_PORT
@@ -227,14 +228,17 @@ async def pipe_stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     try:
         tr = writer.transport
         while True:
-            chunk = await reader.read(65536)
+            if key == "rx" and stat_dict.get("rx", 0) == 0:
+                chunk = await asyncio.wait_for(reader.read(65536), timeout=12.0)
+            else:
+                chunk = await reader.read(65536)
             if not chunk:
                 break
             stat_dict[key] += len(chunk)
             writer.write(chunk)
             if tr and tr.get_write_buffer_size() > 131072:
                 await writer.drain()
-    except (ConnectionError, asyncio.CancelledError, OSError):
+    except (ConnectionError, asyncio.CancelledError, asyncio.TimeoutError, OSError):
         pass
     finally:
         try:
@@ -329,10 +333,20 @@ async def handle_client(c_reader: asyncio.StreamReader, c_writer: asyncio.Stream
             c_writer.write(resp_101)
             await c_writer.drain()
 
-        s_reader, s_writer = await asyncio.wait_for(
-            asyncio.open_connection(TARGET_HOST, resolve_ssh_target_port(), limit=262144),
-            timeout=8.0,
-        )
+        t_port = resolve_ssh_target_port()
+        try:
+            s_reader, s_writer = await asyncio.wait_for(
+                asyncio.open_connection(TARGET_HOST, t_port, limit=262144),
+                timeout=8.0,
+            )
+        except OSError:
+            if t_port != TARGET_PORT:
+                s_reader, s_writer = await asyncio.wait_for(
+                    asyncio.open_connection(TARGET_HOST, TARGET_PORT, limit=262144),
+                    timeout=8.0,
+                )
+            else:
+                raise
         tune_socket(s_writer)
 
         sock_info = s_writer.get_extra_info("sockname")
