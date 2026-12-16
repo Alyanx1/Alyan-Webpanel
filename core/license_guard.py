@@ -390,7 +390,7 @@ def enforce_license(allow_network: bool = True, force_refresh: bool = False, sil
 def lock_stack_services() -> None:
     if os.geteuid() != 0:
         return
-    for svc in ("alyan-panel", "alyan-wsd", "alyan-bot", "xray", "dropbear", "alyan-sshd"):
+    for svc in ("alyan-panel", "alyan-wsd", "alyan-bot", "xray", "dropbear", "alyan-sshd", "haproxy", "nginx"):
         try:
             subprocess.run(
                 ["systemctl", "stop", svc],

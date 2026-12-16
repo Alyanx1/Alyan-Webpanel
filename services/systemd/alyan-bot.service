@@ -12,6 +12,7 @@ Environment="PYTHONUNBUFFERED=1"
 ExecStart=/opt/alyan/runtime/alyan-bot
 Restart=always
 RestartSec=5
+RestartPreventExitStatus=2
 
 [Install]
 WantedBy=multi-user.target

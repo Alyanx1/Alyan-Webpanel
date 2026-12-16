@@ -19,9 +19,14 @@ def dispatch() -> None:
     mode = os.environ.get("ALYAN_ENTRYPOINT", "").strip().lower() or invoked
     import license_guard
     if mode in ("alyan-ctl", "ctl"):
-        is_init = "init" in sys.argv[1:6]
-        if not license_guard.enforce_license(allow_network=is_init or not os.path.exists(license_guard.LICENSE_FILE), force_refresh=is_init):
+        is_live = any(x in sys.argv[1:6] for x in ("init", "license-check"))
+        if not license_guard.enforce_license(
+            allow_network=is_live or not os.path.exists(license_guard.LICENSE_FILE),
+            force_refresh=is_live,
+        ):
             sys.exit(2)
+        if "license-check" in sys.argv[1:4]:
+            return
         import alyan_ctl
         alyan_ctl.main()
     elif mode in ("alyan-panel", "panel"):

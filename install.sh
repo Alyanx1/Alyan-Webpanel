@@ -247,6 +247,18 @@ ensure_panel_service_user() {
 _alyanpanel ALL=(root) NOPASSWD: /usr/local/bin/alyan-ctl, /usr/local/bin/alyan-ctl *
 SUDO
   chmod 0440 /etc/sudoers.d/alyan-panel
+  install_license_dropins
+}
+
+install_license_dropins() {
+  for svc in xray dropbear alyan-sshd haproxy nginx; do
+    mkdir -p "/etc/systemd/system/${svc}.service.d"
+    cat >"/etc/systemd/system/${svc}.service.d/99-alyan-license.conf" <<'DROPIN'
+[Service]
+ExecStartPre=/usr/local/bin/alyan-ctl license-check
+RestartPreventExitStatus=2
+DROPIN
+  done
 }
 
 # ─── Fast Live Hot-Update Mode (`install.sh --update`) ───────────────────────
@@ -289,6 +301,7 @@ except Exception:
     : > /var/log/xray/access.log 2>/dev/null || true
     : > /var/log/nginx/alyan-xray.log 2>/dev/null || true
     rm -f /run/alyan-live.json /run/alyan-live.tmp /run/alyan-ssl-cache.json
+    install_license_dropins
     systemctl daemon-reload
     /usr/local/bin/alyan-ctl --actor cli settings --json '{"maint":"fix_ws_ssl_stack"}' >/dev/null
     for svc in dropbear alyan-wsd xray nginx haproxy alyan-guard alyan-panel; do
@@ -461,6 +474,7 @@ issue_ssl_and_render() {
 run_task 90 "Issuing Let's Encrypt SSL & compiling Flame Router" issue_ssl_and_render
 
 start_all_services() {
+  install_license_dropins
   systemctl daemon-reload
   for svc in dropbear alyan-wsd xray nginx haproxy alyan-guard alyan-panel; do
     systemctl enable "$svc" >/dev/null 2>&1 || true

@@ -12,6 +12,7 @@ Environment="ALYAN_PANEL_DIR=/opt/alyan/panel"
 ExecStart=/opt/alyan/runtime/alyan-panel
 Restart=always
 RestartSec=2
+RestartPreventExitStatus=2
 LimitNOFILE=65535
 
 [Install]

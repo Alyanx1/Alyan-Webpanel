@@ -8,6 +8,7 @@ User=root
 ExecStart=/opt/alyan/runtime/alyan-wsd
 Restart=always
 RestartSec=2
+RestartPreventExitStatus=2
 LimitNOFILE=1048576
 
 [Install]
