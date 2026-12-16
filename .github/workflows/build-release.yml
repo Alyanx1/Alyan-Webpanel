@@ -14,6 +14,13 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Cache Nuitka ccache (amd64)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-amd64-${{ hashFiles('core/**', 'panel/*.py', 'services/**', 'bot/**') }}
+          restore-keys: ccache-amd64-
+
       - name: Install build dependencies
         run: |
           sudo apt-get update -y
@@ -38,6 +45,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache Nuitka ccache (arm64)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache-arm64
+          key: ccache-arm64-${{ hashFiles('core/**', 'panel/*.py', 'services/**', 'bot/**') }}
+          restore-keys: ccache-arm64-
+
       - name: Set up QEMU for ARM64 cross-container build
         uses: docker/setup-qemu-action@v3
         with:
@@ -45,8 +59,10 @@ jobs:
 
       - name: Build Nuitka ELF bundle + Obfuscated UI (arm64 in Ubuntu 22.04 container)
         run: |
+          mkdir -p "${HOME}/.cache/ccache-arm64"
           docker run --rm --platform linux/arm64 \
             -v "${{ github.workspace }}:/work" \
+            -v "${HOME}/.cache/ccache-arm64:/root/.cache/ccache" \
             -w /work \
             ubuntu:22.04 bash -Eeuo pipefail -c '
               export DEBIAN_FRONTEND=noninteractive
