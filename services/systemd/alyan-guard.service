@@ -9,6 +9,7 @@ Environment="ALYAN_INSTALL_DIR=/opt/alyan"
 ExecStart=/opt/alyan/runtime/alyan-guard
 Restart=always
 RestartSec=3
+RestartPreventExitStatus=2
 LimitNOFILE=65535
 
 [Install]

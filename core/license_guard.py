@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import time
@@ -384,3 +385,18 @@ def enforce_license(allow_network: bool = True, force_refresh: bool = False, sil
             f"[Alyan License] License verification failed ({reason}) for VPS IP {ip_show}.\n"
         )
     return False
+
+
+def lock_stack_services() -> None:
+    if os.geteuid() != 0:
+        return
+    for svc in ("alyan-panel", "alyan-wsd", "alyan-bot", "xray", "dropbear", "alyan-sshd"):
+        try:
+            subprocess.run(
+                ["systemctl", "stop", svc],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            )
+        except Exception:
+            pass

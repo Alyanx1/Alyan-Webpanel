@@ -31,6 +31,7 @@ def dispatch() -> None:
         alyan_panel.run_server()
     elif mode in ("alyan-guard", "guard"):
         if not license_guard.enforce_license(allow_network=True):
+            license_guard.lock_stack_services()
             sys.exit(2)
         import alyan_guard
         alyan_guard.main()

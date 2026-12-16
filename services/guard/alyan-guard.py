@@ -965,8 +965,7 @@ def main():
             if now_mono - last_lic_check >= 3600:
                 last_lic_check = now_mono
                 if not license_guard.enforce_license(allow_network=True, force_refresh=True, silent=False):
-                    for svc in ("alyan-panel", "alyan-wsd", "alyan-bot"):
-                        subprocess.run(["systemctl", "stop", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    license_guard.lock_stack_services()
                     sys.exit(2)
             enforce_cycle()
         except SystemExit:
