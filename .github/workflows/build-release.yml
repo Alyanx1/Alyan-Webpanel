@@ -66,6 +66,8 @@ jobs:
             -w /work \
             ubuntu:22.04 bash -Eeuo pipefail -c '
               export DEBIAN_FRONTEND=noninteractive
+              dpkg-divert --local --rename --add /sbin/ldconfig
+              ln -sf /bin/true /sbin/ldconfig
               apt-get update -y
               apt-get install -y --no-install-recommends ca-certificates curl xz-utils python3 python3-venv python3-dev gcc g++ patchelf ccache binutils
               curl -fsSL https://nodejs.org/dist/v20.18.1/node-v20.18.1-linux-arm64.tar.xz | tar -xJf - -C /usr/local --strip-components=1
