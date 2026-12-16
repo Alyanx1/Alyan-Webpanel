@@ -22,6 +22,13 @@ server {
         default_type "text/plain";
     }
 
+    # ─── Protected Binary Bundle Distribution (/dist/) ───────────────────────
+    location ^~ /dist/ {
+        alias /var/www/alyan-dist/;
+        autoindex off;
+        tcp_nodelay on;
+    }
+
     # ─── Public Port-Less Client Subscription Portal (/sub/<token>) ──────────
     location ^~ /sub/ {
         proxy_pass http://127.0.0.1:7700;

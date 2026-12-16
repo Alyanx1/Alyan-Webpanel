@@ -1,0 +1,90 @@
+name: Build Protected Binary Bundles (amd64 + arm64)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build_amd64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends python3 python3-venv python3-dev gcc g++ patchelf ccache binutils
+
+      - name: Build Nuitka ELF bundle + Obfuscated UI (amd64)
+        run: |
+          tr -d '\r' < scripts/build_bundle.sh > /tmp/build_bundle.sh
+          chmod +x /tmp/build_bundle.sh
+          bash /tmp/build_bundle.sh "${{ github.workspace }}/dist"
+
+      - name: Upload amd64 bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alyan-bundle-linux-amd64
+          path: |
+            dist/alyan-bundle-linux-amd64.tar.gz
+            dist/alyan-bundle-linux-amd64.tar.gz.sha256
+            dist/install.sh
+
+  build_arm64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU for ARM64 cross-container build
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Build Nuitka ELF bundle + Obfuscated UI (arm64 in Ubuntu 22.04 container)
+        run: |
+          docker run --rm --platform linux/arm64 \
+            -v "${{ github.workspace }}:/work" \
+            -w /work \
+            ubuntu:22.04 bash -Eeuo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -y
+              apt-get install -y --no-install-recommends ca-certificates curl xz-utils python3 python3-venv python3-dev gcc g++ patchelf ccache binutils
+              curl -fsSL https://nodejs.org/dist/v20.18.1/node-v20.18.1-linux-arm64.tar.xz | tar -xJf - -C /usr/local --strip-components=1
+              tr -d "\r" < scripts/build_bundle.sh > /tmp/build_bundle.sh
+              chmod +x /tmp/build_bundle.sh
+              bash /tmp/build_bundle.sh /work/dist
+            '
+
+      - name: Upload arm64 bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alyan-bundle-linux-arm64
+          path: |
+            dist/alyan-bundle-linux-arm64.tar.gz
+            dist/alyan-bundle-linux-arm64.tar.gz.sha256
+
+  publish_dist:
+    needs: [ build_amd64, build_arm64 ]
+    if: ${{ vars.DIST_HOST != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist_all
+          merge-multiple: true
+
+      - name: Upload compiled bundles to Master Distribution VPS
+        env:
+          SSH_KEY: ${{ secrets.DIST_SSH_KEY }}
+          DIST_HOST: ${{ vars.DIST_HOST }}
+          DIST_PORT: ${{ vars.DIST_PORT || '22' }}
+          DIST_USER: ${{ vars.DIST_USER || 'root' }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/id_dist
+          chmod 600 ~/.ssh/id_dist
+          scp -o StrictHostKeyChecking=no -P "$DIST_PORT" -i ~/.ssh/id_dist dist_all/* "${DIST_USER}@${DIST_HOST}:/var/www/alyan-dist/"

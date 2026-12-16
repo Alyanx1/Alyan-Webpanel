@@ -20,7 +20,11 @@ import time
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core"))
+_core_dir = Path(__file__).resolve().parents[2] / "core"
+if (_core_dir / "banner_sync.py").exists():
+    sys.path.insert(0, str(_core_dir))
+elif Path("/opt/alyan/core").exists():
+    sys.path.insert(0, "/opt/alyan/core")
 import banner_sync
 
 DB_PATH = Path("/var/lib/alyan/alyan.db")

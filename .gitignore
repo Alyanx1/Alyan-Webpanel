@@ -9,3 +9,5 @@ venv/
 .alyan_secret.key
 .DS_Store
 Thumbs.db
+
+dist/

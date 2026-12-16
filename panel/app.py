@@ -21,7 +21,9 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-BASE_DIR = Path(__file__).resolve().parent
+_env_dir = os.environ.get("ALYAN_PANEL_DIR")
+_file_dir = Path(__file__).resolve().parent
+BASE_DIR = Path(_env_dir) if _env_dir else (_file_dir if (_file_dir / "static").exists() else Path("/opt/alyan/panel"))
 STATIC_DIR = BASE_DIR / "static"
 SESSION_FILE = BASE_DIR / ".alyan_sessions.json"
 SECRET_FILE = BASE_DIR / ".alyan_secret.key"
@@ -817,3 +819,19 @@ async def app_js():
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+def run_server():
+    import uvicorn
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=7700,
+        workers=1,
+        proxy_headers=True,
+        forwarded_allow_ips="127.0.0.1",
+    )
+
+
+if __name__ == "__main__":
+    run_server()

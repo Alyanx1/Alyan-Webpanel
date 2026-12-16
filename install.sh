@@ -12,8 +12,7 @@ set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 ALYAN_VERSION="1.0.0"
-REPO_SLUG="${ALYAN_REPO_SLUG:-Alyanx1/Alyan-Webpanel}"
-REPO_RAW_URL="${ALYAN_REPO_RAW:-https://raw.githubusercontent.com/${REPO_SLUG}/main}"
+DIST_URL="${ALYAN_DIST_URL:-https://a.alyan08.com/dist}"
 INSTALL_DIR="/opt/alyan"
 ETC_DIR="/etc/alyan"
 VAR_DIR="/var/lib/alyan"
@@ -108,79 +107,83 @@ preflight_check() {
   fi
   ARCH=$(uname -m)
   case "$ARCH" in
-    x86_64|amd64) XRAY_ARCH="64" ;;
-    aarch64|arm64) XRAY_ARCH="arm64-v8a" ;;
+    x86_64|amd64)  XRAY_ARCH="64"; ALYAN_ARCH="amd64" ;;
+    aarch64|arm64) XRAY_ARCH="arm64-v8a"; ALYAN_ARCH="arm64" ;;
     *) echo -e "${C_ERR}✖ Unsupported CPU architecture: ${ARCH}${C_RST}"; exit 1 ;;
   esac
 }
 
-# ─── Helper: Fetch File from Local Bundle or Remote GitHub Repo ──────────────
-BUNDLE_DIR=""
+# ─── Helper: Deploy Protected Compiled Bundle (Zero .py Source on Target) ───
 FORCE_REMOTE_UPDATE="${FORCE_REMOTE_UPDATE:-0}"
-fetch_asset() {
-  local rel="$1" dst="$2"
-  mkdir -p "$(dirname "$dst")"
+deploy_project_files() {
+  mkdir -p "$INSTALL_DIR"/{runtime,core,cli,bot,panel/static,services/systemd,templates}
+
+  local stage="/tmp/alyan-pkg-stage"
+  local pkg_tgz="/tmp/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz"
+  local pkg_sha="/tmp/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz.sha256"
+  rm -rf "$stage" "$pkg_tgz" "$pkg_sha"
+  mkdir -p "$stage"
+
   local script_dir=""
   if [[ "$FORCE_REMOTE_UPDATE" != "1" && -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   fi
-  if [[ -n "$script_dir" && -f "${script_dir}/${rel}" ]]; then
-    cp -f "${script_dir}/${rel}" "$dst"
-  elif [[ -n "$BUNDLE_DIR" && -f "${BUNDLE_DIR}/${rel}" ]]; then
-    cp -f "${BUNDLE_DIR}/${rel}" "$dst"
-  elif [[ -n "${ALYAN_GH_TOKEN:-}" ]]; then
-    curl -fsSL -H "Authorization: Bearer ${ALYAN_GH_TOKEN}" "${REPO_RAW_URL}/${rel}" -o "$dst" || \
-    curl -fsSL -H "Authorization: token ${ALYAN_GH_TOKEN}" "${REPO_RAW_URL}/${rel}" -o "$dst" || \
-    curl -fsSL -u "x-access-token:${ALYAN_GH_TOKEN}" "${REPO_RAW_URL}/${rel}" -o "$dst"
+
+  if [[ -n "$script_dir" && -d "${script_dir}/runtime" && -x "${script_dir}/runtime/alyan-runtime.bin" ]]; then
+    cp -a "${script_dir}/." "$stage/"
+  elif [[ -n "$script_dir" && -f "${script_dir}/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz" ]]; then
+    tar -xzf "${script_dir}/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz" -C "$stage"
   else
-    curl -fsSL "${REPO_RAW_URL}/${rel}" -o "$dst"
-  fi
-  sed -i 's/\r$//' "$dst" 2>/dev/null || true
-}
-
-deploy_project_files() {
-  mkdir -p "$INSTALL_DIR"/{core,cli,bot,panel/static,services/{wsd,guard,systemd},templates}
-
-  local local_check=""
-  if [[ "$FORCE_REMOTE_UPDATE" != "1" && -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
-    local_check="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  fi
-  if [[ "$FORCE_REMOTE_UPDATE" == "1" || -z "$local_check" || ! -f "${local_check}/core/alyan-ctl" ]]; then
-    BUNDLE_DIR="/tmp/alyan-bundle-src"
-    rm -rf "$BUNDLE_DIR"
-    if [[ -n "${ALYAN_GH_TOKEN:-}" ]]; then
-      git clone --depth 1 "https://x-access-token:${ALYAN_GH_TOKEN}@github.com/${REPO_SLUG}.git" "$BUNDLE_DIR" || \
-      git clone --depth 1 "https://github.com/${REPO_SLUG}.git" "$BUNDLE_DIR" || true
-    else
-      git clone --depth 1 "https://github.com/${REPO_SLUG}.git" "$BUNDLE_DIR" || true
+    curl -fsSL "${DIST_URL}/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz" -o "$pkg_tgz"
+    if curl -fsSL "${DIST_URL}/alyan-bundle-linux-${ALYAN_ARCH}.tar.gz.sha256" -o "$pkg_sha" 2>/dev/null; then
+      local exp_sum act_sum
+      exp_sum="$(awk '{print $1}' "$pkg_sha")"
+      act_sum="$(sha256sum "$pkg_tgz" | awk '{print $1}')"
+      if [[ -n "$exp_sum" && "$exp_sum" != "$act_sum" ]]; then
+        echo "Checksum verification failed for ${pkg_tgz}"
+        exit 1
+      fi
     fi
+    tar -xzf "$pkg_tgz" -C "$stage"
   fi
 
-  fetch_asset "install.sh"                       "${INSTALL_DIR}/install.sh" || true
-  fetch_asset "core/alyan-ctl"                   "${INSTALL_DIR}/core/alyan-ctl"
-  fetch_asset "core/banner_sync.py"              "${INSTALL_DIR}/core/banner_sync.py"
-  fetch_asset "services/wsd/alyan-wsd.py"        "${INSTALL_DIR}/services/wsd/alyan-wsd.py"
-  fetch_asset "services/guard/alyan-guard.py"    "${INSTALL_DIR}/services/guard/alyan-guard.py"
-  fetch_asset "templates/haproxy.cfg.tpl"        "${INSTALL_DIR}/templates/haproxy.cfg.tpl"
-  fetch_asset "templates/nginx-router.conf.tpl"  "${INSTALL_DIR}/templates/nginx-router.conf.tpl"
-  fetch_asset "templates/nginx-panel.conf.tpl"   "${INSTALL_DIR}/templates/nginx-panel.conf.tpl"
-  fetch_asset "templates/xray-config.json.tpl"   "${INSTALL_DIR}/templates/xray-config.json.tpl"
-  fetch_asset "cli/menu.sh"                      "${INSTALL_DIR}/cli/menu.sh"
-  fetch_asset "panel/app.py"                     "${INSTALL_DIR}/panel/app.py"
-  fetch_asset "panel/static/index.html"          "${INSTALL_DIR}/panel/static/index.html"
-  fetch_asset "panel/static/app.css"             "${INSTALL_DIR}/panel/static/app.css"
-  fetch_asset "panel/static/app.js"              "${INSTALL_DIR}/panel/static/app.js"
-  fetch_asset "bot/alyan-bot.py"                 "${INSTALL_DIR}/bot/alyan-bot.py"
+  # Replace runtime & static assets atomically; wipe legacy plaintext .py files & old venv
+  rm -rf "${INSTALL_DIR}/runtime.new"
+  cp -a "${stage}/runtime" "${INSTALL_DIR}/runtime.new"
+  rm -rf "${INSTALL_DIR}/runtime"
+  mv "${INSTALL_DIR}/runtime.new" "${INSTALL_DIR}/runtime"
+  chmod -R a+rX "${INSTALL_DIR}/runtime"
+  chmod 0755 "${INSTALL_DIR}/runtime/alyan-runtime.bin"
+
+  cp -f "${stage}/core/alyan-ctl" "${INSTALL_DIR}/core/alyan-ctl"
+  chmod 0755 "${INSTALL_DIR}/core/alyan-ctl"
+  cp -f "${stage}/templates/"*.tpl "${INSTALL_DIR}/templates/"
+  cp -f "${stage}/cli/menu.sh" "${INSTALL_DIR}/cli/menu.sh"
+  cp -f "${stage}/install.sh" "${INSTALL_DIR}/install.sh" 2>/dev/null || true
+  sed -i 's/\r$//' "${INSTALL_DIR}/cli/menu.sh" "${INSTALL_DIR}/install.sh" 2>/dev/null || true
+  chmod 0755 "${INSTALL_DIR}/cli/menu.sh" "${INSTALL_DIR}/install.sh"
+
+  cp -f "${stage}/panel/static/"* "${INSTALL_DIR}/panel/static/"
   for unit in alyan-wsd alyan-guard alyan-panel alyan-bot; do
-    fetch_asset "services/systemd/${unit}.service" "/etc/systemd/system/${unit}.service"
+    cp -f "${stage}/services/systemd/${unit}.service" "/etc/systemd/system/${unit}.service"
   done
-  rm -rf "/tmp/alyan-bundle-src" "${INSTALL_DIR}/services/qos"
-  chmod +x "${INSTALL_DIR}/install.sh" "${INSTALL_DIR}/core/alyan-ctl" "${INSTALL_DIR}/cli/menu.sh" "${INSTALL_DIR}/services/guard/alyan-guard.py" "${INSTALL_DIR}/services/wsd/alyan-wsd.py" 2>/dev/null || true
+
+  # Purge any legacy plaintext Python files / old venv so no readable source remains
+  rm -rf "${INSTALL_DIR}/venv" \
+         "${INSTALL_DIR}/services/qos" \
+         "${INSTALL_DIR}/core/"*.py \
+         "${INSTALL_DIR}/panel/"*.py \
+         "${INSTALL_DIR}/bot/"*.py \
+         "${INSTALL_DIR}/services/guard/"*.py \
+         "${INSTALL_DIR}/services/wsd/"*.py
+  find "${INSTALL_DIR}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+  rm -rf "$stage" "$pkg_tgz" "$pkg_sha"
+
   ln -sf "${INSTALL_DIR}/core/alyan-ctl" /usr/local/bin/alyan-ctl
   ln -sf "${INSTALL_DIR}/cli/menu.sh" /usr/local/bin/menu
-  cat >/usr/local/bin/alyan-update <<'UPDSCRIPT'
+  cat >/usr/local/bin/alyan-update <<UPDSCRIPT
 #!/usr/bin/env bash
-exec bash <(curl -fsSL "https://raw.githubusercontent.com/Alyanx1/Alyan-Webpanel/main/install.sh?ts=$(date +%s)" | tr -d '\r') --update
+exec bash <(curl -fsSL "${DIST_URL}/install.sh?ts=\$(date +%s)" | tr -d '\r') --update
 UPDSCRIPT
   chmod +x /usr/local/bin/alyan-update
 }
@@ -251,6 +254,9 @@ except Exception:
     for svc in dropbear alyan-wsd xray nginx haproxy alyan-guard alyan-panel; do
       systemctl restart "$svc"
     done
+    if [[ -f /etc/systemd/system/alyan-sshd.service ]]; then
+      systemctl restart alyan-sshd || true
+    fi
     if systemctl is-enabled --quiet alyan-bot 2>/dev/null; then
       systemctl restart alyan-bot || true
     fi
@@ -281,8 +287,8 @@ run_task 20 "Installing networking, TLS & build utilities" \
   apt-get install -y --no-install-recommends \
   git curl wget jq socat cron ca-certificates gnupg lsb-release unzip tar \
   openssl sqlite3 lsof iproute2 procps bc vnstat dnsutils
-run_task 32 "Installing Python 3 runtime & virtual environment" \
-  apt-get install -y --no-install-recommends python3 python3-venv python3-pip
+run_task 32 "Verifying Python helper runtime" \
+  apt-get install -y --no-install-recommends python3
 
 # ─── STEP 2: INTERACTIVE PAUSE (Domain & Custom Web Panel Port) ──────────────
 section_hdr "2/5" "Interactive Configuration — Domain & Web Panel Port"
@@ -385,13 +391,10 @@ UNIT
 }
 run_task 66 "Installing Xray-Core (VLESS · VMess · Trojan · XHTTP)" install_xray_core
 
-setup_panel_venv() {
+setup_panel_runtime() {
   ensure_panel_service_user
-  python3 -m venv "${INSTALL_DIR}/venv"
-  "${INSTALL_DIR}/venv/bin/pip" install --upgrade --quiet pip
-  "${INSTALL_DIR}/venv/bin/pip" install --quiet fastapi "uvicorn[standard]" bcrypt python-multipart httpx
 }
-run_task 78 "Building isolated Python FastAPI environment" setup_panel_venv
+run_task 78 "Configuring isolated panel service account & permissions" setup_panel_runtime
 
 issue_ssl_and_render() {
   grep -qxF "/bin/false" /etc/shells || echo "/bin/false" >> /etc/shells

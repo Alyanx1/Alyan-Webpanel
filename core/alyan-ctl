@@ -27,10 +27,13 @@ import urllib.request
 import uuid as uuid_mod
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+INSTALL_DIR = Path(os.environ.get("ALYAN_INSTALL_DIR", "/opt/alyan"))
+_ctl_dir = Path(__file__).resolve().parent
+if (_ctl_dir / "banner_sync.py").exists():
+    sys.path.insert(0, str(_ctl_dir))
+elif (INSTALL_DIR / "core").exists():
+    sys.path.insert(0, str(INSTALL_DIR / "core"))
 import banner_sync
-
-INSTALL_DIR = Path("/opt/alyan")
 TPL_DIR = INSTALL_DIR / "templates"
 ETC_DIR = Path("/etc/alyan")
 SSL_DIR = ETC_DIR / "ssl"
