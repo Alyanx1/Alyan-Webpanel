@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -n "${ALYAN_SRC_DIR:-}" ]]; then
+  ROOT_DIR="$ALYAN_SRC_DIR"
+elif [[ -f "${SCRIPT_ROOT}/core/banner_sync.py" ]]; then
+  ROOT_DIR="$SCRIPT_ROOT"
+else
+  ROOT_DIR="$(pwd)"
+fi
 UNAME_ARCH="$(uname -m)"
 case "$UNAME_ARCH" in
   x86_64|amd64) ARCH_TAG="amd64" ;;
