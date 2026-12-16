@@ -103,7 +103,11 @@ opt_install_all() {
   sub="${sub:-1}"
   case "$sub" in
     1)
-      bash <(curl -fsSL "https://raw.githubusercontent.com/Alyanx1/Alyan-Webpanel/main/install.sh?ts=$(date +%s)" | tr -d '\r') --update
+      if [[ -x /usr/local/bin/alyan-update ]]; then
+        /usr/local/bin/alyan-update
+      else
+        bash <(curl -fsSL "https://raw.githubusercontent.com/Alyanx1/Alyan-Flame-Web-Panel/main/install.sh?ts=$(date +%s)" | tr -d '\r') --update
+      fi
       pause_ret
       ;;
     2)
@@ -118,7 +122,7 @@ opt_install_all() {
       if [[ -f "${INSTALL_DIR}/install.sh" ]]; then
         bash "${INSTALL_DIR}/install.sh"
       else
-        bash <(curl -fsSL "https://raw.githubusercontent.com/Alyanx1/Alyan-Webpanel/main/install.sh?ts=$(date +%s)" | tr -d '\r')
+        bash <(curl -fsSL "https://raw.githubusercontent.com/Alyanx1/Alyan-Flame-Web-Panel/main/install.sh?ts=$(date +%s)" | tr -d '\r')
       fi
       pause_ret
       ;;
@@ -453,10 +457,40 @@ opt_uninstall() {
   exit 0
 }
 
+# ─── License Gate Check for CLI Menu ──────────────────────────────────────────
+enforce_menu_license() {
+  if ! "$CTL" license-check >/dev/null 2>&1; then
+    local vps_ip=""
+    if [[ -f /run/alyan-pubip ]]; then
+      vps_ip=$(tr -d '[:space:]' < /run/alyan-pubip 2>/dev/null || true)
+    fi
+    if [[ -z "$vps_ip" ]]; then
+      vps_ip=$(curl -4 -fsSL --max-time 4 https://alyan-gate.alyan-panel-gate.workers.dev/gate/whoami 2>/dev/null | sed -n 's/.*"ip":"\([^"]*\)".*/\1/p' | head -n1 || true)
+    fi
+    if [[ -z "$vps_ip" ]]; then
+      vps_ip=$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
+    fi
+    vps_ip="${vps_ip:-unknown}"
+    clear || true
+    echo ""
+    echo -e "  🔥 ${C_GLD}${C_BOLD}ALYAN WEBPANEL${C_RST} ${C_GRY}· LICENSE GUARD${C_RST}"
+    echo -e "  ${C_RED}┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓${C_RST}"
+    echo -e "  ${C_RED}┃${C_RST}  ${C_ERR}${C_BOLD}✖ LICENSE EXPIRED / DISABLED${C_RST}                              ${C_RED}┃${C_RST}"
+    echo -e "  ${C_RED}┃${C_RST}                                                              ${C_RED}┃${C_RST}"
+    printf "  ${C_RED}┃${C_RST}  ${C_WHT}VPS IP : ${C_AMB}%-50s${C_RST} ${C_RED}┃${C_RST}\n" "$vps_ip"
+    echo -e "  ${C_RED}┃${C_RST}  ${C_WHT}Your panel license is expired or disabled by the admin.   ${C_RST} ${C_RED}┃${C_RST}"
+    echo -e "  ${C_RED}┃${C_RST}  ${C_GRY}Contact admin with this VPS IP to renew / re-enable.      ${C_RST} ${C_RED}┃${C_RST}"
+    echo -e "  ${C_RED}┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛${C_RST}"
+    echo ""
+    exit 2
+  fi
+}
+
 # ═════════════════════════════════════════════════════════════════════════════
 #  MAIN INTERACTIVE LOOP (12 REQUIRED OPTIONS)
 # ═════════════════════════════════════════════════════════════════════════════
 while true; do
+  enforce_menu_license
   draw_header
   echo -e "  ${C_ORG}  [1]${C_WHT} Update / Install Stack          ${C_ORG}[7]${C_WHT}  Wire-Speed Optimizer (BBR+FQ)${C_RST}"
   echo -e "  ${C_ORG}  [2]${C_WHT} Add / Change Domain             ${C_ORG}[8]${C_WHT}  VPS Hardware & Live Traffic${C_RST}"
