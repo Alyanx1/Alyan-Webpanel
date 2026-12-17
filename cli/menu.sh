@@ -82,7 +82,67 @@ draw_header() {
   echo -e "\033[1;38;2;255;150;0m  ██╔══██║ ██║     ╚██╔╝   ██╔══██║ ██║╚██╗██║${C_RST}"
   echo -e "\033[1;38;2;255;192;24m  ██║  ██║ ███████╗ ██║    ██║  ██║ ██║ ╚████║${C_RST}"
   echo -e "\033[1;38;2;255;224;110m  ╚═╝  ╚═╝ ╚══════╝ ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝${C_RST}"
-  echo -e "  🔥 ${C_GLD}${C_BOLD}ALYAN WEBPANEL${C_RST} ${C_GRY}· FLAME TUNNELING COMMAND DECK${C_RST}"
+
+  local lic_exp="" lic_txt="" lic_clr="${C_GLD}${C_BOLD}" lic_plain=""
+  if [[ -f /etc/alyan/license.json ]]; then
+    lic_exp=$(jq -r '(.payload | fromjson | .exp) // empty' /etc/alyan/license.json 2>/dev/null || true)
+  fi
+  if [[ "$lic_exp" =~ ^[0-9]+$ ]]; then
+    if (( lic_exp == 0 )); then
+      lic_txt="Lifetime"
+      lic_clr="${C_OK}${C_BOLD}"
+    else
+      local now_s rem_s d_left h_left m_left day_w
+      now_s=$(date +%s)
+      rem_s=$(( lic_exp - now_s ))
+      if (( rem_s <= 0 )); then
+        lic_txt="Expired"
+        lic_clr="${C_ERR}${C_BOLD}"
+      elif (( rem_s < 60 )); then
+        lic_txt="${rem_s}s left"
+        lic_clr="${C_ERR}${C_BOLD}"
+      elif (( rem_s < 3600 )); then
+        m_left=$(( (rem_s + 59) / 60 ))
+        lic_txt="${m_left}min left"
+        lic_clr="${C_AMB}${C_BOLD}"
+      elif (( rem_s < 86400 )); then
+        h_left=$(( rem_s / 3600 ))
+        m_left=$(( (rem_s % 3600) / 60 ))
+        if (( m_left > 0 )); then
+          lic_txt="${h_left}hr ${m_left}min left"
+        else
+          lic_txt="${h_left}hr left"
+        fi
+        lic_clr="${C_AMB}${C_BOLD}"
+      else
+        d_left=$(( rem_s / 86400 ))
+        h_left=$(( (rem_s % 86400) / 3600 ))
+        day_w="days"
+        (( d_left == 1 )) && day_w="day"
+        if (( h_left > 0 )); then
+          lic_txt="${d_left} ${day_w} ${h_left}hr left"
+        else
+          lic_txt="${d_left} ${day_w} left"
+        fi
+        if (( d_left >= 3 )); then
+          lic_clr="${C_GLD}${C_BOLD}"
+        else
+          lic_clr="${C_AMB}${C_BOLD}"
+        fi
+      fi
+    fi
+  fi
+
+  if [[ -n "$lic_txt" ]]; then
+    lic_plain="● ${lic_txt}"
+    local pad_len=$(( 75 - 50 - ${#lic_plain} ))
+    (( pad_len < 1 )) && pad_len=1
+    local pad_str
+    pad_str=$(printf '%*s' "$pad_len" '')
+    echo -e "  🔥 ${C_GLD}${C_BOLD}ALYAN WEBPANEL${C_RST} ${C_GRY}· FLAME TUNNELING COMMAND DECK${C_RST}${pad_str}${lic_clr}● ${lic_txt}${C_RST}"
+  else
+    echo -e "  🔥 ${C_GLD}${C_BOLD}ALYAN WEBPANEL${C_RST} ${C_GRY}· FLAME TUNNELING COMMAND DECK${C_RST}"
+  fi
   echo -e "  ${C_RED}┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓${C_RST}"
   printf "  ${C_RED}┃${C_RST} ${C_GRY}Domain :${C_RST} ${C_GLD}%-24s${C_RST} ${C_GRY}IP :${C_RST} ${C_WHT}%-16s${C_RST} ${C_GRY}SSL:${C_RST} ${C_AMB}%3sd${C_RST} ${C_RED}┃${C_RST}\n" "$domain" "$ip" "$ssl_d"
   printf "  ${C_RED}┃${C_RST} ${C_GRY}CPU/RAM:${C_RST} ${C_WHT}%2s%% / %2s%%${C_RST}   ${C_GRY}Up:${C_RST} ${C_WHT}%-9s${C_RST} ${C_GRY}SSH:${C_RST} ${C_AMB}%s (%s live)${C_RST}  ${C_GRY}Xray:${C_RST} ${C_AMB}%s${C_RST}  ${C_RED}┃${C_RST}\n" "$cpu" "$ram" "$up" "$ssh_tot" "$ssh_on" "$xray_tot"
