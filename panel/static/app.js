@@ -2720,10 +2720,14 @@
     if (!STATE.isAlive(tok, 'audit')) return;
     let auditBusy = false;
     let lastAuditKey = '';
+    let shownCount = 10;
+    const isViewer = STATE.me && STATE.me.role === 'viewer';
+
     setBayHead(
       'ACTIVITY STREAM',
       'List',
-      'Chronological list of all account provisions, service actions, SSL updates & logins'
+      'Chronological list of all account provisions, service actions, SSL updates & logins',
+      isViewer ? '' : `<button class="btn btn-danger sm" id="btnClearAudit">${ic('trash')}<span>Clear List</span></button>`
     );
 
     mountViewHtml(`
@@ -2733,25 +2737,90 @@
       </div>
       <section class="mod" id="auditListHost"></section>`);
 
+    const syncClearBtn = () => {
+      const cb = $('#btnClearAudit');
+      if (cb) cb.disabled = items.length === 0;
+    };
+
     const paintAudit = () => {
       const host = $('#auditListHost');
       if (!host) return;
+      syncClearBtn();
       const q = STATE.searchAudit.toLowerCase();
       const list = items.filter(a => !q || `${a.user} ${a.action} ${a.detail} ${a.ip}`.toLowerCase().includes(q));
-      const ak = q + '|' + list.length + '|' + (list[0] ? `${list[0].time}:${list[0].action}:${list[0].detail}` : '');
+      const visCount = Math.min(shownCount, list.length);
+      const ak = q + '|' + visCount + '|' + list.length + '|' + (list[0] ? `${list[0].time}:${list[0].action}:${list[0].detail}` : '');
       if (ak === lastAuditKey) return;
       lastAuditKey = ak;
+
       const meta = $('#auditLiveMeta');
-      if (meta) meta.innerHTML = `<i class="dot lit"></i> ${list.length} records · live 2s`;
-      host.innerHTML = list.length ? list.map(a => `
+      if (meta) {
+        meta.innerHTML = `<i class="dot lit"></i> ${visCount} / ${list.length} records · live 2s`;
+      }
+      if (!list.length) {
+        host.innerHTML = `<div class="empty"><p>No matching entries in list.</p></div>`;
+        return;
+      }
+
+      const visible = list.slice(0, visCount);
+      const rem = list.length - visible.length;
+      const rowsHtml = visible.map(a => `
         <div class="log-item">
           <div class="log-ic">${ic(a.action.includes('ssh') ? 'tunnel' : 'list')}</div>
           <div class="log-t"><b>${esc(a.action)}</b> &nbsp;<span>${esc(a.detail)}</span></div>
           <div class="log-r"><div>${esc(a.user)} · ${esc(a.ip)}</div><div>${esc(a.time)}</div></div>
-        </div>`).join('') : `<div class="empty"><p>No matching entries in list.</p></div>`;
+        </div>`).join('');
+
+      const footerBtns = [];
+      if (rem > 0) {
+        const nextStep = Math.min(10, rem);
+        footerBtns.push(`<button type="button" class="btn btn-flame sm" id="btnAuditMore">${ic('plus')}<span>View More (+${nextStep} · ${rem} left)</span></button>`);
+        footerBtns.push(`<button type="button" class="btn sm" id="btnAuditAll"><span>Show All (${list.length})</span></button>`);
+      } else if (shownCount > 10 && list.length > 10) {
+        footerBtns.push(`<button type="button" class="btn sm" id="btnAuditLess"><span>Show Latest 10</span></button>`);
+      }
+
+      host.innerHTML = rowsHtml + (footerBtns.length
+        ? `<div class="chips" style="justify-content:center;padding-top:14px;margin-top:6px;border-top:1px solid var(--line)">${footerBtns.join('')}</div>`
+        : '');
+
+      if ($('#btnAuditMore')) $('#btnAuditMore').onclick = () => { shownCount += 10; paintAudit(); };
+      if ($('#btnAuditAll')) $('#btnAuditAll').onclick = () => { shownCount = list.length; paintAudit(); };
+      if ($('#btnAuditLess')) $('#btnAuditLess').onclick = () => { shownCount = 10; paintAudit(); };
     };
 
-    $('#auditSearch').oninput = (e) => { STATE.searchAudit = e.target.value; paintAudit(); };
+    if (!isViewer && $('#btnClearAudit')) {
+      $('#btnClearAudit').onclick = () => {
+        if (!items.length) return;
+        openSheet('Clear Activity List', 'CONFIRM ACTION', `
+          <div class="stack">
+            <p class="muted" style="margin:0">Permanently clear all <b>${items.length}</b> recorded entries from the activity list? This cannot be undone.</p>
+            <div class="foot">
+              <button type="button" class="btn" id="audClrCancel">Cancel</button>
+              <button type="button" class="btn btn-danger" id="audClrOk">${ic('trash')}<span>Clear All Records</span></button>
+            </div>
+          </div>`);
+        $('#audClrCancel').onclick = closeSheet;
+        $('#audClrOk').onclick = async () => {
+          const btn = $('#audClrOk');
+          if (btn) btn.disabled = true;
+          try {
+            await api('/audit', { method: 'DELETE' });
+            items = [];
+            shownCount = 10;
+            lastAuditKey = '';
+            closeSheet();
+            paintAudit();
+            toast('Activity list cleared');
+          } catch (err) {
+            if (btn) btn.disabled = false;
+            toast(err.message || 'Failed to clear list', 'err');
+          }
+        };
+      };
+    }
+
+    $('#auditSearch').oninput = (e) => { STATE.searchAudit = e.target.value; shownCount = 10; paintAudit(); };
     paintAudit();
 
     STATE.timer = setInterval(async () => {

@@ -758,6 +758,13 @@ async def api_audit(request: Request, sess: dict = Depends(require_session)):
     return await cached_ctl_read(f"aud:{sess['username']}", ["audit-list"], sess["username"], client_ip(request))
 
 
+@app.delete("/api/audit")
+async def api_audit_clear(request: Request, sess: dict = Depends(require_session)):
+    res = await run_ctl(["audit-clear"], actor=sess["username"], ip=client_ip(request))
+    invalidate_read_cache()
+    return res
+
+
 # ─── Public Port-Less Client Subscription & Self-Check Routes (/sub/<token>) ─
 async def fetch_sub_data(token: str, ip: str) -> dict[str, Any]:
     now_wall = time.time()

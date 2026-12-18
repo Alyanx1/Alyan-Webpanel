@@ -1760,6 +1760,18 @@ def audit_list(conn: sqlite3.Connection, actor_info: dict, limit: int = 120) -> 
     return {"items": items}
 
 
+def audit_clear(conn: sqlite3.Connection, actor_info: dict, ip: str = "local") -> dict:
+    role = actor_info.get("role")
+    if role == "viewer":
+        raise PermissionError("Viewer role cannot clear activity logs")
+    if role == "super" or actor_info.get("scope") == "all":
+        cur = conn.execute("DELETE FROM audit_log")
+    else:
+        cur = conn.execute("DELETE FROM audit_log WHERE actor = ?", (actor_info["username"],))
+    conn.commit()
+    return {"ok": True, "deleted": cur.rowcount}
+
+
 def build_xray_links_for_row(row: sqlite3.Row, domain: str) -> list[dict]:
     uname = row["username"]
     uid = row["uuid"]
@@ -2012,6 +2024,7 @@ def main():
     p_adel.add_argument("--username", required=True)
 
     sub.add_parser("audit-list")
+    sub.add_parser("audit-clear")
     p_sub = sub.add_parser("sub-lookup")
     p_sub.add_argument("--token", required=True)
 
@@ -2097,6 +2110,8 @@ def main():
             out = admin_del(conn, actor_info, args.username, ip=cip)
         elif args.cmd == "audit-list":
             out = audit_list(conn, actor_info)
+        elif args.cmd == "audit-clear":
+            out = audit_clear(conn, actor_info, ip=cip)
         elif args.cmd == "sub-lookup":
             out = sub_lookup(conn, args.token)
         elif args.cmd == "verify-master":
