@@ -319,6 +319,180 @@
     return canvas._stopFire;
   }
 
+  /* ─── GPU WebGL Blue-Core Torch Blaze + Rising Ember Sparks (Sidebar Menu) ─── */
+  function attachRealisticSidebarFire(glCanvas, sparkCanvas) {
+    if (!glCanvas) return () => {};
+    if (glCanvas._stopFire) glCanvas._stopFire();
+
+    const gl = glCanvas.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: true });
+    if (!gl) {
+      return attachRealFire(glCanvas, { w: 68, h: 150, cool: 3.3 });
+    }
+
+    const vsSrc = `
+      attribute vec2 a_pos;
+      varying vec2 v_uv;
+      void main() {
+        v_uv = a_pos * 0.5 + 0.5;
+        gl_Position = vec4(a_pos, 0.0, 1.0);
+      }
+    `;
+    const fsSrc = `
+      precision highp float;
+      varying vec2 v_uv;
+      uniform float u_time;
+      uniform vec2 u_res;
+
+      float hash(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+      float noise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash(i);
+        float b = hash(i + vec2(1.0, 0.0));
+        float c = hash(i + vec2(0.0, 1.0));
+        float d = hash(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float amp = 0.52;
+        mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+        for (int i = 0; i < 5; i++) {
+          v += amp * noise(p);
+          p = rot * p * 2.03 + vec2(1.7, 9.2);
+          amp *= 0.5;
+        }
+        return v;
+      }
+      void main() {
+        vec2 uv = v_uv;
+        float aspect = u_res.x / max(1.0, u_res.y);
+        float x = (uv.x - 0.5) * aspect * 4.2;
+        float y = uv.y;
+        float t = u_time * 1.48;
+
+        vec2 q = vec2(fbm(vec2(x * 1.1, y * 2.2 - t * 0.85)),
+                      fbm(vec2(x * 1.3 + 4.1, y * 2.5 - t * 1.15)));
+        float turb = fbm(vec2(x * 1.7 + q.x * 1.85, y * 3.1 - t * 1.45 + q.y * 1.3));
+        float licks = fbm(vec2(x * 3.6 + q.y * 2.2, y * 5.2 - t * 2.15));
+        float flameNoise = mix(turb, licks, 0.44);
+
+        // Matched 85% flame height & balanced 68% core brightness
+        float env = smoothstep(0.84, 0.02, y);
+        float edgeFade = 1.0 - smoothstep(0.32, 1.05, abs(uv.x - 0.5) * (1.2 + y * 0.8));
+        float intensity = (flameNoise * 1.32 + 0.18 * (1.0 - y)) * env * mix(0.75, 1.08, edgeFade);
+
+        float heat = smoothstep(0.18, 0.95, intensity);
+        vec3 deep = vec3(0.65, 0.04, 0.02);
+        vec3 mid  = vec3(1.00, 0.42, 0.04);
+        vec3 gold = vec3(1.00, 0.88, 0.36);
+        vec3 blueCore = vec3(0.35, 0.72, 1.00);
+        vec3 col = mix(deep, mid, smoothstep(0.12, 0.55, heat));
+        col = mix(col, gold, smoothstep(0.50, 0.88, heat));
+        float blueZone = smoothstep(0.24, 0.0, y) * smoothstep(0.42, 0.88, heat);
+        col = mix(col, blueCore, blueZone * 0.86);
+
+        float alpha = clamp(heat * 0.68, 0.0, 1.0);
+        gl_FragColor = vec4(col * alpha * 1.14, alpha);
+      }
+    `;
+
+    const compile = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      return s;
+    };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const locPos = gl.getAttribLocation(prog, 'a_pos');
+    gl.enableVertexAttribArray(locPos);
+    gl.vertexAttribPointer(locPos, 2, gl.FLOAT, false, 0, 0);
+
+    const uTime = gl.getUniformLocation(prog, 'u_time');
+    const uRes = gl.getUniformLocation(prog, 'u_res');
+
+    const sctx = sparkCanvas ? sparkCanvas.getContext('2d') : null;
+    const sparks = Array.from({ length: 24 }, () => ({
+      x: 0.12 + Math.random() * 0.76,
+      y: 0.35 + Math.random() * 0.62,
+      vx: (Math.random() - 0.5) * 0.002,
+      vy: 0.002 + Math.random() * 0.0042,
+      r: 0.7 + Math.random() * 1.4,
+      phase: Math.random() * 6.28,
+      a: 0.32 + Math.random() * 0.52
+    }));
+
+    const resize = () => {
+      const w = glCanvas.clientWidth || 256;
+      const h = glCanvas.clientHeight || 720;
+      glCanvas.width = Math.max(128, Math.round(w * 0.6));
+      glCanvas.height = Math.max(256, Math.round(h * 0.6));
+      if (sparkCanvas) {
+        sparkCanvas.width = w;
+        sparkCanvas.height = h;
+      }
+    };
+    resize();
+    window.addEventListener('resize', resize, { passive: true });
+
+    let raf = 0;
+    let lastSp = 0;
+    const t0 = performance.now();
+    const sbEl = glCanvas.closest('.sidebar');
+
+    const frame = (now) => {
+      if (!glCanvas.isConnected) return;
+      raf = requestAnimationFrame(frame);
+      if (document.hidden) return;
+      if (sbEl && window.innerWidth <= 920 && !sbEl.classList.contains('open')) return;
+
+      const t = (now - t0) * 0.001;
+      gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(prog);
+      gl.uniform1f(uTime, t);
+      gl.uniform2f(uRes, glCanvas.width, glCanvas.height);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+      if (sctx && sparkCanvas && (now - lastSp) >= 24) {
+        lastSp = now;
+        sctx.clearRect(0, 0, sparkCanvas.width, sparkCanvas.height);
+        for (const p of sparks) {
+          p.y -= p.vy;
+          p.x += p.vx + Math.sin(t * 3.5 + p.phase) * 0.0011;
+          if (p.y < 0.06) { p.y = 0.96; p.x = 0.14 + Math.random() * 0.72; }
+          const fade = Math.min(1, p.y * 2.2) * Math.min(1, (1.0 - p.y) * 5.0 + 0.3);
+          sctx.globalAlpha = p.a * fade * 0.72;
+          sctx.fillStyle = p.r > 1.45 ? '#ffe082' : '#ff7a18';
+          sctx.beginPath();
+          sctx.arc(p.x * sparkCanvas.width, p.y * sparkCanvas.height, p.r, 0, Math.PI * 2);
+          sctx.fill();
+        }
+        sctx.globalAlpha = 1;
+      }
+    };
+    raf = requestAnimationFrame(frame);
+    glCanvas._stopFire = () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', resize);
+    };
+    return glCanvas._stopFire;
+  }
+
   /* ─── Formatting & QR Helpers ─── */
   const fmtBytes = (b) => {
     const n = Math.max(0, Number(b) || 0);
@@ -2908,8 +3082,8 @@
     $('#login').hidden = true;
     $('#app').hidden = false;
     syncHud();
-    // Ignite 50% visible live moving fire inside the Left Sidebar!
-    attachRealFire($('#sidebarFire'), { w: 68, h: 150, cool: 3.3 });
+    // Ignite realistic 60 FPS GPU Blue-Core Torch Blaze inside the Left Sidebar!
+    attachRealisticSidebarFire($('#sidebarFire'), $('#sidebarSparks'));
     go(STATE.bay || 'core');
   }
 
