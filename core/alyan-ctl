@@ -151,6 +151,18 @@ def get_db() -> sqlite3.Connection:
             detail     TEXT NOT NULL,
             ip         TEXT NOT NULL DEFAULT 'local'
         );
+        CREATE TABLE IF NOT EXISTS support_messages (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            thread_id  TEXT NOT NULL,
+            kind       TEXT NOT NULL,
+            username   TEXT NOT NULL,
+            owner      TEXT NOT NULL DEFAULT 'admin',
+            sender     TEXT NOT NULL,
+            body       TEXT NOT NULL,
+            is_read    INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sup_thread ON support_messages(thread_id, id);
         """
     )
     conn.execute("UPDATE admins SET scope = 'all' WHERE role = 'viewer';")
@@ -1169,6 +1181,7 @@ def ssh_del(conn: sqlite3.Connection, actor_info: dict, username: str, ip: str =
     kill_ssh_user_sessions(username)
     subprocess.run(["userdel", "-f", username], stderr=subprocess.DEVNULL)
     conn.execute("DELETE FROM ssh_users WHERE username = ?", (username,))
+    conn.execute("DELETE FROM support_messages WHERE thread_id = ?", (f"ssh:{username}",))
     add_audit(conn, actor_info["username"], "ssh_delete", f"user={username}", ip)
     conn.commit()
     sync_all_banners(conn, reload_sshd=True, write_sshd_conf=True)
@@ -1309,6 +1322,7 @@ def xray_del(conn: sqlite3.Connection, actor_info: dict, uuid_key: str, ip: str 
         raise PermissionError("Access denied to this Xray client")
 
     conn.execute("DELETE FROM xray_users WHERE uuid = ?", (uuid_key,))
+    conn.execute("DELETE FROM support_messages WHERE thread_id = ?", (f"xray:{uuid_key}",))
     add_audit(conn, actor_info["username"], "xray_delete", f"user={row['username']} uuid={uuid_key[:8]}", ip)
     conn.commit()
     sync_xray_config(conn, reload_service=True)
@@ -1943,6 +1957,192 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
     raise LookupError("Subscription link not found")
 
 
+# ─── Support Chat Engine (Subscription Portal ↔ Panel Inbox) ─────────────────
+def _resolve_sub_chat_account(conn: sqlite3.Connection, token: str) -> tuple[str, str, str, str]:
+    tok = (token or "").strip()
+    if not re.match(r"^[A-Za-z0-9]{8,40}$", tok):
+        raise LookupError("Subscription link not found")
+    xrow = conn.execute("SELECT uuid, username, proto, owner FROM xray_users WHERE sub_token = ?", (tok,)).fetchone()
+    if xrow:
+        return f"xray:{xrow['uuid']}", (xrow["proto"] or "vless").upper(), xrow["username"], xrow["owner"]
+    srow = conn.execute("SELECT username, owner FROM ssh_users WHERE sub_token = ?", (tok,)).fetchone()
+    if srow:
+        return f"ssh:{srow['username']}", "SSH", srow["username"], srow["owner"]
+    raise LookupError("Subscription link not found")
+
+
+def _resolve_thread_meta(conn: sqlite3.Connection, thread_id: str) -> tuple[str, str, str]:
+    tid = (thread_id or "").strip()
+    row = conn.execute(
+        "SELECT kind, username, owner FROM support_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 1",
+        (tid,),
+    ).fetchone()
+    if row:
+        return row["kind"], row["username"], row["owner"]
+    if tid.startswith("ssh:"):
+        srow = conn.execute("SELECT username, owner FROM ssh_users WHERE username = ?", (tid[4:],)).fetchone()
+        if srow:
+            return "SSH", srow["username"], srow["owner"]
+    elif tid.startswith("xray:"):
+        xrow = conn.execute("SELECT username, proto, owner FROM xray_users WHERE uuid = ?", (tid[5:],)).fetchone()
+        if xrow:
+            return (xrow["proto"] or "vless").upper(), xrow["username"], xrow["owner"]
+    raise LookupError("Support thread not found")
+
+
+def _format_chat_rows(rows: list[sqlite3.Row]) -> list[dict]:
+    return [
+        {
+            "id": int(r["id"]),
+            "sender": r["sender"],
+            "body": r["body"],
+            "ts": int(r["created_at"]),
+        }
+        for r in rows
+    ]
+
+
+def sub_chat_get(conn: sqlite3.Connection, token: str) -> dict:
+    tid, kind, username, _ = _resolve_sub_chat_account(conn, token)
+    rows = conn.execute(
+        "SELECT id, sender, body, created_at FROM support_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 100",
+        (tid,),
+    ).fetchall()
+    unread = conn.execute(
+        "SELECT COUNT(*) FROM support_messages WHERE thread_id = ? AND sender = 'admin' AND is_read = 0",
+        (tid,),
+    ).fetchone()[0]
+    rows.reverse()
+    return {"username": username, "kind": kind, "unread": int(unread or 0), "messages": _format_chat_rows(rows)}
+
+
+def sub_chat_send(conn: sqlite3.Connection, token: str, text: str) -> dict:
+    tid, kind, username, owner = _resolve_sub_chat_account(conn, token)
+    clean = (text or "").strip()
+    if not clean:
+        raise ValueError("Message cannot be empty")
+    if len(clean) > 1000:
+        clean = clean[:1000]
+    ts = int(time.time())
+    conn.execute("UPDATE support_messages SET is_read = 1 WHERE thread_id = ? AND sender = 'admin' AND is_read = 0", (tid,))
+    cur = conn.execute(
+        "INSERT INTO support_messages (thread_id, kind, username, owner, sender, body, is_read, created_at) VALUES (?, ?, ?, ?, 'user', ?, 0, ?)",
+        (tid, kind, username, owner, clean, ts),
+    )
+    conn.execute(
+        "DELETE FROM support_messages WHERE thread_id = ? AND id NOT IN (SELECT id FROM support_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 200)",
+        (tid, tid),
+    )
+    conn.commit()
+    return {"ok": True, "id": int(cur.lastrowid), "ts": ts, "username": username, "kind": kind}
+
+
+def sub_chat_read(conn: sqlite3.Connection, token: str) -> dict:
+    tid, _, _, _ = _resolve_sub_chat_account(conn, token)
+    conn.execute("UPDATE support_messages SET is_read = 1 WHERE thread_id = ? AND sender = 'admin' AND is_read = 0", (tid,))
+    conn.commit()
+    return {"ok": True}
+
+
+def chat_threads(conn: sqlite3.Connection, actor_info: dict) -> dict:
+    is_all = actor_info.get("role") == "super" or actor_info.get("scope") == "all"
+    where_sql = "" if is_all else "WHERE m.owner = ?"
+    params = () if is_all else (actor_info["username"],)
+    rows = conn.execute(
+        f"""
+        SELECT
+            m.thread_id,
+            MAX(m.id) AS last_id,
+            (SELECT s1.kind FROM support_messages s1 WHERE s1.thread_id = m.thread_id ORDER BY s1.id DESC LIMIT 1) AS kind,
+            (SELECT s2.username FROM support_messages s2 WHERE s2.thread_id = m.thread_id ORDER BY s2.id DESC LIMIT 1) AS username,
+            (SELECT s3.body FROM support_messages s3 WHERE s3.thread_id = m.thread_id ORDER BY s3.id DESC LIMIT 1) AS last_text,
+            (SELECT s4.sender FROM support_messages s4 WHERE s4.thread_id = m.thread_id ORDER BY s4.id DESC LIMIT 1) AS last_sender,
+            (SELECT s5.created_at FROM support_messages s5 WHERE s5.thread_id = m.thread_id ORDER BY s5.id DESC LIMIT 1) AS last_ts,
+            SUM(CASE WHEN m.sender = 'user' AND m.is_read = 0 THEN 1 ELSE 0 END) AS unread
+        FROM support_messages m
+        {where_sql}
+        GROUP BY m.thread_id
+        ORDER BY last_id DESC
+        """,
+        params,
+    ).fetchall()
+    threads = []
+    total_unread = 0
+    for r in rows:
+        unr = int(r["unread"] or 0)
+        total_unread += unr
+        threads.append(
+            {
+                "thread_id": r["thread_id"],
+                "kind": r["kind"] or "SSH",
+                "username": r["username"] or "user",
+                "last_text": r["last_text"] or "",
+                "last_sender": r["last_sender"] or "user",
+                "last_ts": int(r["last_ts"] or 0),
+                "unread": unr,
+            }
+        )
+    return {"threads": threads, "total_unread": total_unread}
+
+
+def chat_thread_get(conn: sqlite3.Connection, actor_info: dict, thread_id: str) -> dict:
+    tid = (thread_id or "").strip()
+    kind, username, owner = _resolve_thread_meta(conn, tid)
+    if not can_access_owner(actor_info, owner):
+        raise PermissionError("Access denied to this support thread")
+    if actor_info.get("role") != "viewer":
+        cur = conn.execute(
+            "UPDATE support_messages SET is_read = 1 WHERE thread_id = ? AND sender = 'user' AND is_read = 0",
+            (tid,),
+        )
+        if cur.rowcount:
+            conn.commit()
+    rows = conn.execute(
+        "SELECT id, sender, body, created_at FROM support_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 150",
+        (tid,),
+    ).fetchall()
+    rows.reverse()
+    return {"thread_id": tid, "username": username, "kind": kind, "messages": _format_chat_rows(rows)}
+
+
+def chat_reply(conn: sqlite3.Connection, actor_info: dict, thread_id: str, text: str) -> dict:
+    if actor_info.get("role") == "viewer":
+        raise PermissionError("Viewer role cannot send replies")
+    tid = (thread_id or "").strip()
+    kind, username, owner = _resolve_thread_meta(conn, tid)
+    if not can_access_owner(actor_info, owner):
+        raise PermissionError("Access denied to this support thread")
+    clean = (text or "").strip()
+    if not clean:
+        raise ValueError("Reply cannot be empty")
+    if len(clean) > 1000:
+        clean = clean[:1000]
+    ts = int(time.time())
+    conn.execute("UPDATE support_messages SET is_read = 1 WHERE thread_id = ? AND sender = 'user' AND is_read = 0", (tid,))
+    cur = conn.execute(
+        "INSERT INTO support_messages (thread_id, kind, username, owner, sender, body, is_read, created_at) VALUES (?, ?, ?, ?, 'admin', ?, 0, ?)",
+        (tid, kind, username, owner, clean, ts),
+    )
+    conn.execute(
+        "DELETE FROM support_messages WHERE thread_id = ? AND id NOT IN (SELECT id FROM support_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 200)",
+        (tid, tid),
+    )
+    conn.commit()
+    return {"ok": True, "id": int(cur.lastrowid), "ts": ts}
+
+
+def chat_clear(conn: sqlite3.Connection, actor_info: dict, thread_id: str) -> dict:
+    if actor_info.get("role") == "viewer":
+        raise PermissionError("Viewer role cannot clear support chats")
+    tid = (thread_id or "").strip()
+    _, _, owner = _resolve_thread_meta(conn, tid)
+    if not can_access_owner(actor_info, owner):
+        raise PermissionError("Access denied to this support thread")
+    cur = conn.execute("DELETE FROM support_messages WHERE thread_id = ?", (tid,))
+    conn.commit()
+    return {"ok": True, "deleted": cur.rowcount}
+
+
 # ─── CLI Subcommand Router ───────────────────────────────────────────────────
 def main():
     parser = argparse.ArgumentParser(prog="alyan-ctl", description="Alyan Webpanel Root Control Engine")
@@ -2027,6 +2227,23 @@ def main():
     sub.add_parser("audit-clear")
     p_sub = sub.add_parser("sub-lookup")
     p_sub.add_argument("--token", required=True)
+
+    p_scg = sub.add_parser("sub-chat-get")
+    p_scg.add_argument("--token", required=True)
+    p_scs = sub.add_parser("sub-chat-send")
+    p_scs.add_argument("--token", required=True)
+    p_scs.add_argument("--text", required=True)
+    p_scr = sub.add_parser("sub-chat-read")
+    p_scr.add_argument("--token", required=True)
+
+    sub.add_parser("chat-threads")
+    p_cth = sub.add_parser("chat-thread")
+    p_cth.add_argument("--thread-id", required=True)
+    p_crp = sub.add_parser("chat-reply")
+    p_crp.add_argument("--thread-id", required=True)
+    p_crp.add_argument("--text", required=True)
+    p_ccl = sub.add_parser("chat-clear")
+    p_ccl.add_argument("--thread-id", required=True)
 
     p_vm = sub.add_parser("verify-master")
     p_vm.add_argument("--password", required=True)
@@ -2114,6 +2331,20 @@ def main():
             out = audit_clear(conn, actor_info, ip=cip)
         elif args.cmd == "sub-lookup":
             out = sub_lookup(conn, args.token)
+        elif args.cmd == "sub-chat-get":
+            out = sub_chat_get(conn, args.token)
+        elif args.cmd == "sub-chat-send":
+            out = sub_chat_send(conn, args.token, args.text)
+        elif args.cmd == "sub-chat-read":
+            out = sub_chat_read(conn, args.token)
+        elif args.cmd == "chat-threads":
+            out = chat_threads(conn, actor_info)
+        elif args.cmd == "chat-thread":
+            out = chat_thread_get(conn, actor_info, args.thread_id)
+        elif args.cmd == "chat-reply":
+            out = chat_reply(conn, actor_info, args.thread_id, args.text)
+        elif args.cmd == "chat-clear":
+            out = chat_clear(conn, actor_info, args.thread_id)
         elif args.cmd == "verify-master":
             out = verify_master_password(conn, args.password, ip=cip)
         elif args.cmd == "2fa-decide":

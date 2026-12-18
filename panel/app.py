@@ -45,7 +45,9 @@ OV_CACHE_TTL = 15.0
 SUB_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 SUB_CACHE_TTL = 2.0
 SUB_MISS_FAILURES: dict[str, list[float]] = {}
+SUB_CHAT_POSTS: dict[str, list[float]] = {}
 SUB_TOKEN_RE = re.compile(r"^[A-Za-z0-9]{8,40}$")
+THREAD_ID_RE = re.compile(r"^(ssh:[A-Za-z0-9_-]{1,31}|xray:[A-Za-z0-9-]{8,64})$")
 ISP_CACHE: dict[str, str] = {}
 ISP_INFLIGHT: set[str] = set()
 ISP_MAX_CACHE = 4096
@@ -844,6 +846,103 @@ async def sub_portal_or_feed(token: str, request: Request):
         return Response(content=b64_body, media_type="text/plain; charset=utf-8", headers=hdrs)
 
     return FileResponse(STATIC_DIR / "sub.html", headers=NO_CACHE_HEADERS)
+
+
+def _check_sub_token_guard(token: str, ip: str) -> str:
+    now_wall = time.time()
+    recent_misses = [t for t in SUB_MISS_FAILURES.get(ip, []) if (now_wall - t) < 60.0]
+    if recent_misses:
+        SUB_MISS_FAILURES[ip] = recent_misses
+    else:
+        SUB_MISS_FAILURES.pop(ip, None)
+    if len(recent_misses) >= 30:
+        raise HTTPException(status_code=429, detail="Too many invalid requests — try again shortly")
+    tok = (token or "").strip()
+    if not SUB_TOKEN_RE.match(tok):
+        SUB_MISS_FAILURES.setdefault(ip, []).append(now_wall)
+        raise HTTPException(status_code=404, detail="Subscription link not found")
+    return tok
+
+
+@app.get("/sub/{token}/chat")
+async def sub_chat_history(token: str, request: Request):
+    ip = client_ip(request)
+    tok = _check_sub_token_guard(token, ip)
+    try:
+        res = await run_ctl(["sub-chat-get", "--token", tok], actor="system", ip=ip)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            SUB_MISS_FAILURES.setdefault(ip, []).append(time.time())
+        raise
+    return JSONResponse(res, headers=NO_CACHE_HEADERS)
+
+
+@app.post("/sub/{token}/chat")
+async def sub_chat_post(token: str, request: Request):
+    ip = client_ip(request)
+    tok = _check_sub_token_guard(token, ip)
+    now_wall = time.time()
+    recent = [t for t in SUB_CHAT_POSTS.get(ip, []) if (now_wall - t) < 60.0]
+    if len(recent) >= 20:
+        raise HTTPException(status_code=429, detail="Too many messages — wait a moment")
+    SUB_CHAT_POSTS[ip] = recent + [now_wall]
+
+    b = await request.json()
+    text = str(b.get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
+    res = await run_ctl(["sub-chat-send", "--token", tok, "--text", text[:1000]], actor="system", ip=ip)
+    invalidate_read_cache()
+    return JSONResponse(res, headers=NO_CACHE_HEADERS)
+
+
+@app.post("/sub/{token}/chat/read")
+async def sub_chat_mark_read(token: str, request: Request):
+    ip = client_ip(request)
+    tok = _check_sub_token_guard(token, ip)
+    res = await run_ctl(["sub-chat-read", "--token", tok], actor="system", ip=ip)
+    return JSONResponse(res, headers=NO_CACHE_HEADERS)
+
+
+# ─── Admin Support Chat Inbox Routes ─────────────────────────────────────────
+def _valid_thread_id(thread_id: str) -> str:
+    tid = (thread_id or "").strip()
+    if not THREAD_ID_RE.match(tid):
+        raise HTTPException(status_code=400, detail="Invalid support thread ID")
+    return tid
+
+
+@app.get("/api/chat/threads")
+async def api_chat_threads(request: Request, sess: dict = Depends(require_session)):
+    return await cached_ctl_read(f"chat_th:{sess['username']}", ["chat-threads"], sess["username"], client_ip(request), ttl=1.5)
+
+
+@app.get("/api/chat/thread/{thread_id}")
+async def api_chat_thread_get(thread_id: str, request: Request, sess: dict = Depends(require_session)):
+    tid = _valid_thread_id(thread_id)
+    res = await run_ctl(["chat-thread", "--thread-id", tid], actor=sess["username"], ip=client_ip(request))
+    invalidate_read_cache()
+    return res
+
+
+@app.post("/api/chat/thread/{thread_id}/reply")
+async def api_chat_reply(thread_id: str, request: Request, sess: dict = Depends(require_session)):
+    tid = _valid_thread_id(thread_id)
+    b = await request.json()
+    text = str(b.get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Reply cannot be empty")
+    res = await run_ctl(["chat-reply", "--thread-id", tid, "--text", text[:1000]], actor=sess["username"], ip=client_ip(request))
+    invalidate_read_cache()
+    return res
+
+
+@app.delete("/api/chat/thread/{thread_id}")
+async def api_chat_clear(thread_id: str, request: Request, sess: dict = Depends(require_session)):
+    tid = _valid_thread_id(thread_id)
+    res = await run_ctl(["chat-clear", "--thread-id", tid], actor=sess["username"], ip=client_ip(request))
+    invalidate_read_cache()
+    return res
 
 
 # ─── Static UI Shell Routes ──────────────────────────────────────────────────

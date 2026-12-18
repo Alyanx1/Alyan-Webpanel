@@ -84,6 +84,14 @@
       <g class="l-r1"><circle cx="4.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/><line x1="8.5" y1="6.5" x2="20" y2="6.5"/></g>
       <g class="l-r2"><circle cx="4.5" cy="12" r="1.2" fill="currentColor" stroke="none"/><line x1="8.5" y1="12" x2="20" y2="12"/></g>
       <g class="l-r3"><circle cx="4.5" cy="17.5" r="1.2" fill="currentColor" stroke="none"/><line x1="8.5" y1="17.5" x2="20" y2="17.5"/></g>
+    </svg>`,
+
+    // 10. Chat Support: Flame-style speech bubble with 3 waving support dots
+    chat: `<svg viewBox="0 0 24 24" class="ico-chat" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path fill="currentColor" fill-opacity=".18" d="M12 3.5c-5.2 0-9.4 3.6-9.4 8 0 2.2 1 4.2 2.7 5.7L4 21l4.4-1.6c1.1.4 2.3.6 3.6.6 5.2 0 9.4-3.6 9.4-8s-4.2-8.5-9.4-8.5z"/>
+      <circle class="cd-1" cx="8.6" cy="11.6" r="1.15" fill="currentColor" stroke="none"/>
+      <circle class="cd-2" cx="12" cy="11.6" r="1.15" fill="currentColor" stroke="none"/>
+      <circle class="cd-3" cx="15.4" cy="11.6" r="1.15" fill="currentColor" stroke="none"/>
     </svg>`
   };
 
@@ -99,6 +107,7 @@
     shield: NAV_ICONS.admins,
     send: NAV_ICONS.telegram,
     list: NAV_ICONS.list,
+    chat: NAV_ICONS.chat,
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 5v14M5 12h14"/></svg>',
     copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
@@ -1188,7 +1197,8 @@
       forge: renderForge,
       admins: renderAdmins,
       signals: renderSignals,
-      audit: renderAudit
+      audit: renderAudit,
+      chat: renderChat
     }[bay] || renderCore;
     Promise.resolve(fn(tok, ctrl.signal)).catch((err) => {
       if (!err || err.name === 'AbortError' || !STATE.isAlive(tok, bay)) return;
@@ -3044,6 +3054,261 @@
     }, 2000);
   }
 
+  /* ═════════════════════ 10. CHAT SUPPORT (Team Inbox) ═════════════════════ */
+  function setChatUnreadBadge(n) {
+    const b = $('#sbChatBadge');
+    if (!b) return;
+    const val = Math.max(0, Number(n || 0));
+    b.textContent = String(val);
+    b.hidden = val <= 0;
+  }
+
+  async function refreshChatBadge(sig) {
+    if ($('#app').hidden || document.hidden) return;
+    try {
+      const res = await api('/chat/threads', sig ? { signal: sig } : {});
+      setChatUnreadBadge(res.total_unread || 0);
+    } catch {}
+  }
+
+  async function renderChat(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
+    const isViewer = STATE.me && STATE.me.role === 'viewer';
+    setBayHead('TEAM SUPPORT · LIVE INBOX', 'Chat Support', 'Direct messages from subscription portal users');
+    const initRes = await api('/chat/threads', sig ? { signal: sig } : {});
+    if (!STATE.isAlive(tok, 'chat')) return;
+
+    let threads = initRes.threads || [];
+    setChatUnreadBadge(initRes.total_unread || 0);
+    let activeTid = STATE.activeChatTid && threads.some(t => t.thread_id === STATE.activeChatTid)
+      ? STATE.activeChatTid
+      : (threads[0] ? threads[0].thread_id : '');
+    let activeMsgs = [];
+    let activeMeta = null;
+    let searchQ = '';
+    let lastListSig = '';
+    let lastMsgsSig = '';
+    let busy = false;
+
+    mountViewHtml(`
+      <section class="mod chat-shell">
+        <div class="chat-side">
+          <div class="chat-side-head">
+            <input class="chat-search" id="chatSearch" placeholder="Search username..." autocomplete="off" />
+          </div>
+          <div class="chat-list" id="chatList"></div>
+        </div>
+        <div class="chat-main">
+          <div class="chat-head">
+            <div class="chat-head-id">
+              <b id="chatHeadUser">No active chat</b>
+              <span class="proto-pill" id="chatHeadProto" hidden>SSH</span>
+            </div>
+            ${!isViewer ? `<button type="button" class="btn btn-sm" id="btnChatClear" hidden>${ic('trash')}<span>Clear</span></button>` : ''}
+          </div>
+          <div class="chat-stream" id="chatStream"></div>
+          ${!isViewer ? `
+            <form class="chat-compose" id="chatReplyForm" hidden>
+              <input id="chatReplyIn" maxlength="1000" placeholder="Write a reply..." autocomplete="off" />
+              <button type="submit" class="btn btn-flame sm" id="chatReplyBtn"><span>Send</span></button>
+            </form>` : ''}
+        </div>
+      </section>`);
+
+    const fmtChatTime = (ts) => {
+      if (!ts) return '';
+      const d = new Date(Number(ts) * 1000);
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    };
+
+    const paintList = (force = false) => {
+      const box = $('#chatList');
+      if (!box) return;
+      const q = searchQ.trim().toLowerCase();
+      const filtered = threads.filter(t => !q || (t.username || '').toLowerCase().includes(q) || (t.kind || '').toLowerCase().includes(q));
+      const lsig = q + '|' + activeTid + '|' + filtered.map(t => `${t.thread_id}:${t.last_ts}:${t.unread}:${t.last_text}`).join(';');
+      if (!force && lsig === lastListSig) return;
+      lastListSig = lsig;
+
+      if (!filtered.length) {
+        box.innerHTML = `<div class="empty" style="padding:26px 12px"><p style="margin:0;font-size:12.5px">No messages yet.</p></div>`;
+        return;
+      }
+      box.innerHTML = filtered.map(t => {
+        const isXray = (t.kind || '').toUpperCase() !== 'SSH';
+        return `
+          <button type="button" class="chat-item ${t.thread_id === activeTid ? 'on' : ''}" data-tid="${esc(t.thread_id)}">
+            <div class="chat-av">${esc((t.username || 'U')[0].toUpperCase())}</div>
+            <div class="chat-meta">
+              <div class="chat-top">
+                <span class="chat-name">${esc(t.username)}</span>
+                <span class="proto-pill ${isXray ? 'xray' : ''}">${esc(t.kind)}</span>
+              </div>
+              <div class="chat-prev">${t.last_sender === 'admin' ? 'You: ' : ''}${esc(t.last_text)}</div>
+            </div>
+            ${t.unread > 0 ? `<span class="chat-unr">${t.unread}</span>` : ''}
+          </button>`;
+      }).join('');
+
+      $$('[data-tid]', box).forEach(btn => {
+        btn.onclick = () => {
+          activeTid = btn.dataset.tid;
+          STATE.activeChatTid = activeTid;
+          lastMsgsSig = '';
+          loadThread(activeTid, true);
+        };
+      });
+    };
+
+    const paintThread = (force = false) => {
+      const headUser = $('#chatHeadUser');
+      const headProto = $('#chatHeadProto');
+      const clearBtn = $('#btnChatClear');
+      const form = $('#chatReplyForm');
+      const stream = $('#chatStream');
+      if (!headUser || !stream) return;
+
+      if (!activeTid || !activeMeta) {
+        headUser.textContent = threads.length ? 'Select a user chat' : 'No user messages yet';
+        if (headProto) headProto.hidden = true;
+        if (clearBtn) clearBtn.hidden = true;
+        if (form) form.hidden = true;
+        stream.innerHTML = `<div class="empty" style="margin:auto"><p>User messages sent from any subscription link appear here with their SSH or VLESS username.</p></div>`;
+        return;
+      }
+
+      const isXray = (activeMeta.kind || '').toUpperCase() !== 'SSH';
+      headUser.textContent = activeMeta.username;
+      if (headProto) {
+        headProto.textContent = activeMeta.kind;
+        headProto.className = `proto-pill ${isXray ? 'xray' : ''}`;
+        headProto.hidden = false;
+      }
+      if (clearBtn) clearBtn.hidden = false;
+      if (form) form.hidden = false;
+      const inp = $('#chatReplyIn');
+      if (inp) inp.placeholder = `Reply to ${activeMeta.username}...`;
+
+      const msig = activeTid + '|' + activeMsgs.map(m => `${m.id}:${m.ts}`).join(',');
+      if (!force && msig === lastMsgsSig) return;
+      lastMsgsSig = msig;
+
+      stream.innerHTML = activeMsgs.length ? activeMsgs.map(m => `
+        <div class="chat-bub ${m.sender === 'admin' ? 'out' : 'in'}">
+          <div>${esc(m.body)}</div>
+          <div class="chat-tm">${m.sender === 'admin' ? `You · ${esc(fmtChatTime(m.ts))}` : `${esc(activeMeta.username)} (${esc(activeMeta.kind)}) · ${esc(fmtChatTime(m.ts))}`}</div>
+        </div>`).join('')
+        : `<div class="empty" style="margin:auto"><p>Conversation cleared.</p></div>`;
+      stream.scrollTop = stream.scrollHeight;
+    };
+
+    async function loadThread(tid, focusInput = false) {
+      if (!tid || !STATE.isAlive(tok, 'chat')) { paintThread(true); return; }
+      try {
+        const res = await api(`/chat/thread/${encodeURIComponent(tid)}`, sig ? { signal: sig } : {});
+        if (!STATE.isAlive(tok, 'chat') || tid !== activeTid) return;
+        activeMeta = { username: res.username, kind: res.kind };
+        activeMsgs = res.messages || [];
+        const th = threads.find(t => t.thread_id === tid);
+        if (th && th.unread > 0 && !isViewer) {
+          th.unread = 0;
+          setChatUnreadBadge(threads.reduce((acc, x) => acc + (x.unread || 0), 0));
+        }
+        paintList(true);
+        paintThread();
+        if (focusInput && $('#chatReplyIn')) setTimeout(() => $('#chatReplyIn').focus(), 20);
+      } catch {}
+    }
+
+    $('#chatSearch').oninput = (e) => { searchQ = e.target.value; paintList(true); };
+
+    if (!isViewer && $('#chatReplyForm')) {
+      $('#chatReplyForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const inp = $('#chatReplyIn');
+        const btn = $('#chatReplyBtn');
+        const txt = inp ? inp.value.trim() : '';
+        if (!txt || !activeTid || (btn && btn.disabled)) return;
+        if (btn) btn.disabled = true;
+        try {
+          await api(`/chat/thread/${encodeURIComponent(activeTid)}/reply`, {
+            method: 'POST',
+            body: JSON.stringify({ text: txt })
+          });
+          inp.value = '';
+          lastMsgsSig = '';
+          await loadThread(activeTid, false);
+          const listRes = await api('/chat/threads', sig ? { signal: sig } : {});
+          if (STATE.isAlive(tok, 'chat')) {
+            threads = listRes.threads || [];
+            setChatUnreadBadge(listRes.total_unread || 0);
+            paintList(true);
+          }
+        } catch (err) {
+          toast(err.message || 'Failed to send reply', 'err');
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      };
+    }
+
+    if (!isViewer && $('#btnChatClear')) {
+      $('#btnChatClear').onclick = () => {
+        if (!activeTid || !activeMeta) return;
+        openSheet('Clear Support Chat', 'CONFIRM ACTION', `
+          <div class="stack">
+            <p class="muted" style="margin:0">Clear all messages with <b>${esc(activeMeta.username)}</b> (${esc(activeMeta.kind)})?</p>
+            <div class="foot">
+              <button type="button" class="btn" id="ccCancel">Cancel</button>
+              <button type="button" class="btn btn-danger" id="ccOk">${ic('trash')}<span>Clear Chat</span></button>
+            </div>
+          </div>`);
+        $('#ccCancel').onclick = closeSheet;
+        $('#ccOk').onclick = async () => {
+          const btn = $('#ccOk');
+          if (btn) btn.disabled = true;
+          try {
+            await api(`/chat/thread/${encodeURIComponent(activeTid)}`, { method: 'DELETE' });
+            closeSheet();
+            activeMsgs = [];
+            activeMeta = null;
+            threads = threads.filter(t => t.thread_id !== activeTid);
+            activeTid = threads[0] ? threads[0].thread_id : '';
+            STATE.activeChatTid = activeTid;
+            setChatUnreadBadge(threads.reduce((acc, x) => acc + (x.unread || 0), 0));
+            lastListSig = '';
+            lastMsgsSig = '';
+            paintList(true);
+            await loadThread(activeTid, false);
+            toast('Chat cleared');
+          } catch (err) {
+            if (btn) btn.disabled = false;
+            toast(err.message || 'Failed to clear chat', 'err');
+          }
+        };
+      };
+    }
+
+    paintList(true);
+    await loadThread(activeTid, false);
+
+    STATE.timer = setInterval(async () => {
+      if (!STATE.isAlive(tok, 'chat') || document.hidden || busy) return;
+      busy = true;
+      try {
+        const res = await api('/chat/threads', sig ? { signal: sig } : {});
+        if (!STATE.isAlive(tok, 'chat')) return;
+        threads = res.threads || [];
+        setChatUnreadBadge(res.total_unread || 0);
+        if (!activeTid && threads.length) {
+          activeTid = threads[0].thread_id;
+          STATE.activeChatTid = activeTid;
+        }
+        paintList();
+        if (activeTid) await loadThread(activeTid, false);
+      } catch {} finally { busy = false; }
+    }, 2500);
+  }
+
   /* ═════════════════════ FLAME LAUNCHER & COMMAND PALETTE ═════════════════════ */
   function openQuickSheet() {
     if (STATE.me && STATE.me.role === 'viewer') return;
@@ -3082,7 +3347,8 @@
       { label: 'Open Settings', icon: 'sliders', run: () => go('forge') },
       { label: 'Open Admins (RBAC)', icon: 'shield', run: () => go('admins') },
       { label: 'Open Telegram Bot', icon: 'send', run: () => go('signals') },
-      { label: 'Open List', icon: 'list', run: () => go('audit') }
+      { label: 'Open List', icon: 'list', run: () => go('audit') },
+      { label: 'Open Chat Support', icon: 'chat', run: () => go('chat') }
     ];
     let idx = 0, filtered = cmds;
     const draw = () => {
@@ -3109,6 +3375,8 @@
   /* ═════════════════════ AUTH & BOOTSTRAP ═════════════════════ */
   function showLogin() {
     clearInterval(STATE.timer);
+    clearInterval(STATE.badgeTimer);
+    STATE.badgeTimer = null;
     $('#app').hidden = true;
     $('#login').hidden = false;
   }
@@ -3119,6 +3387,11 @@
     syncHud();
     // Ignite realistic 60 FPS GPU Blue-Core Torch Blaze inside the Left Sidebar!
     attachRealisticSidebarFire($('#sidebarFire'), $('#sidebarSparks'));
+    clearInterval(STATE.badgeTimer);
+    refreshChatBadge();
+    STATE.badgeTimer = setInterval(() => {
+      if (STATE.bay !== 'chat') refreshChatBadge();
+    }, 4500);
     go(STATE.bay || 'core');
   }
 
