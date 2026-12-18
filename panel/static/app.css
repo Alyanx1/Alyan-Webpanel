@@ -767,9 +767,39 @@ td { padding: 11px 14px; border-top: 1px solid var(--line); font-family: var(--f
   animation: spin .65s linear infinite;
 }
 
-/* ─── Sidebar Chat Support Badge & Team Support Inbox ─── */
-.sb-unread {
+/* ─── Sidebar Chat Support Badge, Pulsing Dot & Team Support Inbox ─── */
+@keyframes msgDotPulse {
+  0%   { transform: scale(1); opacity: .82; }
+  70%  { transform: scale(2.1); opacity: 0; }
+  100% { transform: scale(2.1); opacity: 0; }
+}
+.sb-msg-dot {
+  position: relative;
+  width: 9px; height: 9px; border-radius: 50%; flex: none;
   margin-left: auto;
+  background: radial-gradient(circle at 35% 35%, #fff0a8, #ff3b1d 58%, #d4142a 100%);
+  box-shadow: 0 0 10px rgba(255, 45, 45, .95), 0 0 4px rgba(255, 195, 70, .9);
+}
+.sb-msg-dot::after {
+  content: ""; position: absolute; inset: -2px; border-radius: 50%;
+  border: 1.5px solid rgba(255, 75, 45, .85);
+  animation: msgDotPulse 1.5s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+}
+.sb-item.has-unread {
+  border-color: rgba(255, 70, 35, .45);
+  background: rgba(255, 45, 25, .10);
+  color: #fff6ea;
+}
+.mob-menu.has-unread { position: relative; }
+.mob-menu.has-unread::after {
+  content: ""; position: absolute; top: 5px; right: 5px;
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #ff2d2d;
+  box-shadow: 0 0 8px rgba(255, 45, 45, .95);
+  border: 1.5px solid #09080c;
+}
+.sb-unread {
+  margin-left: 6px;
   min-width: 20px; height: 18px; padding: 0 6px;
   border-radius: 999px;
   display: grid; place-items: center;

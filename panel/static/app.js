@@ -3056,11 +3056,16 @@
 
   /* ═════════════════════ 10. CHAT SUPPORT (Team Inbox) ═════════════════════ */
   function setChatUnreadBadge(n) {
-    const b = $('#sbChatBadge');
-    if (!b) return;
     const val = Math.max(0, Number(n || 0));
-    b.textContent = String(val);
-    b.hidden = val <= 0;
+    const has = val > 0;
+    const b = $('#sbChatBadge');
+    const d = $('#sbChatDot');
+    const navBtn = $('#sbNav .sb-item[data-go="chat"]');
+    const mobBtn = $('#btnMobMenu');
+    if (d) d.hidden = !has;
+    if (b) { b.textContent = String(val); b.hidden = !has; }
+    if (navBtn) navBtn.classList.toggle('has-unread', has);
+    if (mobBtn) mobBtn.classList.toggle('has-unread', has);
   }
 
   async function refreshChatBadge(sig) {
@@ -3391,7 +3396,7 @@
     refreshChatBadge();
     STATE.badgeTimer = setInterval(() => {
       if (STATE.bay !== 'chat') refreshChatBadge();
-    }, 4500);
+    }, 2500);
     go(STATE.bay || 'core');
   }
 

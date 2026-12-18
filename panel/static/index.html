@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="app.css?v=2.9" />
+  <link rel="stylesheet" href="app.css?v=3.0" />
 </head>
 <body>
   <canvas id="embers" aria-hidden="true"></canvas>
@@ -83,7 +83,7 @@
           <button data-go="admins"    class="sb-item"><i data-nav-i="admins"></i><span>Admins</span></button>
           <button data-go="signals"   class="sb-item"><i data-nav-i="telegram"></i><span>Telegram</span></button>
           <button data-go="audit"     class="sb-item"><i data-nav-i="list"></i><span>List</span></button>
-          <button data-go="chat"      class="sb-item"><i data-nav-i="chat"></i><span>Chat Support</span><span class="sb-unread" id="sbChatBadge" hidden>0</span></button>
+          <button data-go="chat"      class="sb-item"><i data-nav-i="chat"></i><span>Chat Support</span><span class="sb-msg-dot" id="sbChatDot" hidden></span><span class="sb-unread" id="sbChatBadge" hidden>0</span></button>
         </nav>
 
         <div class="sb-foot">
@@ -151,6 +151,6 @@
     </defs>
   </svg>
 
-  <script src="app.js?v=4.8"></script>
+  <script src="app.js?v=4.9"></script>
 </body>
 </html>
