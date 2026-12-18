@@ -376,28 +376,44 @@
         float y = uv.y;
         float t = u_time * 1.48;
 
-        vec2 q = vec2(fbm(vec2(x * 1.1, y * 2.2 - t * 0.85)),
-                      fbm(vec2(x * 1.3 + 4.1, y * 2.5 - t * 1.15)));
-        float turb = fbm(vec2(x * 1.7 + q.x * 1.85, y * 3.1 - t * 1.45 + q.y * 1.3));
-        float licks = fbm(vec2(x * 3.6 + q.y * 2.2, y * 5.2 - t * 2.15));
-        float flameNoise = mix(turb, licks, 0.44);
+        // Multi-scale domain warps + swirl for crisp curling flame tongues
+        vec2 q = vec2(fbm(vec2(x * 1.15, y * 2.25 - t * 0.88)),
+                      fbm(vec2(x * 1.35 + 4.1, y * 2.55 - t * 1.18)));
+        float swirl = sin(y * 10.5 - t * 3.4 + q.x * 5.2) * 0.14 * smoothstep(0.05, 0.75, y);
+        vec2 warp = vec2(x + swirl + (q.x - 0.5) * 1.45, y * 2.95 - t * 1.48 + q.y * 1.25);
 
-        // +15% taller reach & enhanced brightness matching panel flame palette
+        float turb = fbm(warp * vec2(1.65, 1.05));
+        float licks = fbm(vec2(x * 3.8 + q.y * 2.35 + swirl * 1.4, y * 5.5 - t * 2.25));
+        float fineRaw = fbm(vec2(x * 7.2 - q.x * 2.9, y * 9.4 - t * 3.15));
+        float veins = pow(1.0 - abs(fineRaw * 2.0 - 1.0), 1.65);
+        float wisps = fbm(vec2(x * 11.5 + fineRaw * 2.1, y * 14.0 - t * 3.9));
+
+        float flameNoise = turb * 0.44 + licks * 0.34 + veins * 0.14 + wisps * 0.08;
+
+        // +15% taller reach & contrast pockets between flame licks
         float env = smoothstep(0.99, 0.02, y);
         float edgeFade = 1.0 - smoothstep(0.32, 1.05, abs(uv.x - 0.5) * (1.2 + y * 0.8));
-        float intensity = (flameNoise * 1.38 + 0.20 * (1.0 - y)) * env * mix(0.76, 1.12, edgeFade);
+        float intensity = (flameNoise * 1.42 + 0.19 * (1.0 - y)) * env * mix(0.75, 1.14, edgeFade);
+        intensity -= (1.0 - licks) * 0.10 * smoothstep(0.18, 0.85, y);
 
         float heat = smoothstep(0.15, 0.92, intensity);
         vec3 deep = vec3(0.85, 0.05, 0.02);
         vec3 mid  = vec3(1.00, 0.44, 0.05);
         vec3 gold = vec3(1.00, 0.90, 0.40);
+        vec3 hotWhite = vec3(1.00, 0.97, 0.82);
         vec3 blueCore = vec3(0.35, 0.72, 1.00);
-        vec3 col = mix(deep, mid, smoothstep(0.12, 0.55, heat));
-        col = mix(col, gold, smoothstep(0.50, 0.88, heat));
-        float blueZone = smoothstep(0.24, 0.0, y) * smoothstep(0.42, 0.88, heat);
-        col = mix(col, blueCore, blueZone * 0.78);
+        vec3 blueHot  = vec3(0.72, 0.92, 1.00);
 
-        float alpha = clamp(heat * 0.84, 0.0, 1.0);
+        vec3 col = mix(deep, mid, smoothstep(0.10, 0.52, heat));
+        col = mix(col, gold, smoothstep(0.46, 0.84, heat));
+        float coreRibbons = smoothstep(0.68, 0.96, heat + veins * 0.18 - 0.08);
+        col = mix(col, hotWhite, coreRibbons * 0.52);
+
+        float blueZone = smoothstep(0.25, 0.0, y) * smoothstep(0.40, 0.88, heat);
+        vec3 blueTint = mix(blueCore, blueHot, smoothstep(0.45, 0.92, veins + heat * 0.35));
+        col = mix(col, blueTint, blueZone * 0.80);
+
+        float alpha = clamp(heat * 0.86, 0.0, 1.0);
         gl_FragColor = vec4(col * alpha * 1.28, alpha);
       }
     `;
@@ -425,21 +441,21 @@
     const uRes = gl.getUniformLocation(prog, 'u_res');
 
     const sctx = sparkCanvas ? sparkCanvas.getContext('2d') : null;
-    const sparks = Array.from({ length: 24 }, () => ({
-      x: 0.12 + Math.random() * 0.76,
-      y: 0.35 + Math.random() * 0.62,
-      vx: (Math.random() - 0.5) * 0.002,
-      vy: 0.002 + Math.random() * 0.0042,
-      r: 0.7 + Math.random() * 1.4,
+    const sparks = Array.from({ length: 34 }, () => ({
+      x: 0.10 + Math.random() * 0.80,
+      y: 0.28 + Math.random() * 0.68,
+      vx: (Math.random() - 0.5) * 0.0022,
+      vy: 0.002 + Math.random() * 0.0046,
+      r: 0.65 + Math.random() * 1.5,
       phase: Math.random() * 6.28,
-      a: 0.32 + Math.random() * 0.52
+      a: 0.34 + Math.random() * 0.56
     }));
 
     const resize = () => {
       const w = glCanvas.clientWidth || 256;
       const h = glCanvas.clientHeight || 720;
-      glCanvas.width = Math.max(128, Math.round(w * 0.6));
-      glCanvas.height = Math.max(256, Math.round(h * 0.6));
+      glCanvas.width = Math.max(160, Math.round(w * 0.85));
+      glCanvas.height = Math.max(320, Math.round(h * 0.85));
       if (sparkCanvas) {
         sparkCanvas.width = w;
         sparkCanvas.height = h;
@@ -476,10 +492,29 @@
           p.x += p.vx + Math.sin(t * 3.5 + p.phase) * 0.0011;
           if (p.y < 0.06) { p.y = 0.96; p.x = 0.14 + Math.random() * 0.72; }
           const fade = Math.min(1, p.y * 2.2) * Math.min(1, (1.0 - p.y) * 5.0 + 0.3);
-          sctx.globalAlpha = p.a * fade * 0.85;
-          sctx.fillStyle = p.r > 1.45 ? '#ffe082' : '#ff7a18';
+          const sx = p.x * sparkCanvas.width;
+          const sy = p.y * sparkCanvas.height;
+          const tail = Math.min(10, p.vy * 1650);
+          const col = p.r > 1.65 ? '#fff3c4' : (p.r > 1.15 ? '#ffe082' : '#ff7a18');
+
+          sctx.globalAlpha = p.a * fade * 0.28;
+          sctx.fillStyle = '#ff6a00';
           sctx.beginPath();
-          sctx.arc(p.x * sparkCanvas.width, p.y * sparkCanvas.height, p.r, 0, Math.PI * 2);
+          sctx.arc(sx, sy, p.r * 2.2, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.globalAlpha = p.a * fade * 0.55;
+          sctx.strokeStyle = col;
+          sctx.lineWidth = Math.max(0.8, p.r * 0.85);
+          sctx.beginPath();
+          sctx.moveTo(sx, sy);
+          sctx.lineTo(sx - p.vx * 1400, sy + tail);
+          sctx.stroke();
+
+          sctx.globalAlpha = p.a * fade * 0.90;
+          sctx.fillStyle = col;
+          sctx.beginPath();
+          sctx.arc(sx, sy, p.r, 0, Math.PI * 2);
           sctx.fill();
         }
         sctx.globalAlpha = 1;
