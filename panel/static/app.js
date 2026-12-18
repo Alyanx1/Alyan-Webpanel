@@ -382,23 +382,23 @@
         float licks = fbm(vec2(x * 3.6 + q.y * 2.2, y * 5.2 - t * 2.15));
         float flameNoise = mix(turb, licks, 0.44);
 
-        // Matched 85% flame height & balanced 68% core brightness
-        float env = smoothstep(0.84, 0.02, y);
+        // +15% taller reach & enhanced brightness matching panel flame palette
+        float env = smoothstep(0.99, 0.02, y);
         float edgeFade = 1.0 - smoothstep(0.32, 1.05, abs(uv.x - 0.5) * (1.2 + y * 0.8));
-        float intensity = (flameNoise * 1.32 + 0.18 * (1.0 - y)) * env * mix(0.75, 1.08, edgeFade);
+        float intensity = (flameNoise * 1.38 + 0.20 * (1.0 - y)) * env * mix(0.76, 1.12, edgeFade);
 
-        float heat = smoothstep(0.18, 0.95, intensity);
-        vec3 deep = vec3(0.65, 0.04, 0.02);
-        vec3 mid  = vec3(1.00, 0.42, 0.04);
-        vec3 gold = vec3(1.00, 0.88, 0.36);
+        float heat = smoothstep(0.15, 0.92, intensity);
+        vec3 deep = vec3(0.85, 0.05, 0.02);
+        vec3 mid  = vec3(1.00, 0.44, 0.05);
+        vec3 gold = vec3(1.00, 0.90, 0.40);
         vec3 blueCore = vec3(0.35, 0.72, 1.00);
         vec3 col = mix(deep, mid, smoothstep(0.12, 0.55, heat));
         col = mix(col, gold, smoothstep(0.50, 0.88, heat));
         float blueZone = smoothstep(0.24, 0.0, y) * smoothstep(0.42, 0.88, heat);
-        col = mix(col, blueCore, blueZone * 0.86);
+        col = mix(col, blueCore, blueZone * 0.78);
 
-        float alpha = clamp(heat * 0.68, 0.0, 1.0);
-        gl_FragColor = vec4(col * alpha * 1.14, alpha);
+        float alpha = clamp(heat * 0.84, 0.0, 1.0);
+        gl_FragColor = vec4(col * alpha * 1.28, alpha);
       }
     `;
 
@@ -476,7 +476,7 @@
           p.x += p.vx + Math.sin(t * 3.5 + p.phase) * 0.0011;
           if (p.y < 0.06) { p.y = 0.96; p.x = 0.14 + Math.random() * 0.72; }
           const fade = Math.min(1, p.y * 2.2) * Math.min(1, (1.0 - p.y) * 5.0 + 0.3);
-          sctx.globalAlpha = p.a * fade * 0.72;
+          sctx.globalAlpha = p.a * fade * 0.85;
           sctx.fillStyle = p.r > 1.45 ? '#ffe082' : '#ff7a18';
           sctx.beginPath();
           sctx.arc(p.x * sparkCanvas.width, p.y * sparkCanvas.height, p.r, 0, Math.PI * 2);

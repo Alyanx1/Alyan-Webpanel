@@ -103,7 +103,7 @@ a { color: var(--amber); }
 /* GPU Realistic Blue-Core Torch Blaze + Ember Sparks inside Sidebar */
 .sidebar-fire {
   position: absolute; inset: 0; width: 100%; height: 100%;
-  opacity: 0.78;
+  opacity: 0.90;
   pointer-events: none; z-index: 0;
   mix-blend-mode: screen;
 }
@@ -115,7 +115,7 @@ a { color: var(--amber); }
   position: relative; z-index: 2; height: 100%;
   display: flex; flex-direction: column;
   padding: 18px 14px 12px;
-  background: linear-gradient(180deg, rgba(7,6,11,.56) 0%, rgba(9,7,10,.20) 56%, rgba(8,5,6,.10) 100%);
+  background: linear-gradient(180deg, rgba(7,6,11,.50) 0%, rgba(9,7,10,.15) 54%, rgba(8,4,4,.06) 100%);
 }
 .sb-brand {
   display: flex; align-items: center; gap: 11px;
@@ -181,14 +181,14 @@ a { color: var(--amber); }
   margin-top: 8px;
   padding: 9px 12px;
   border-radius: 12px;
-  background: linear-gradient(90deg, rgba(10, 12, 20, .82), rgba(18, 10, 10, .78));
-  border: 1px solid rgba(105, 180, 255, .30);
-  box-shadow: 0 -4px 18px rgba(55, 145, 255, .14), inset 0 1px 0 rgba(255, 195, 95, .20);
+  background: linear-gradient(90deg, rgba(28, 8, 8, .86), rgba(18, 9, 6, .82));
+  border: 1px solid rgba(255, 82, 28, .44);
+  box-shadow: 0 -4px 18px rgba(255, 58, 15, .20), inset 0 1px 0 rgba(255, 180, 60, .24);
 }
 .sb-foot-dot {
   width: 8px; height: 8px; border-radius: 50%; flex: none;
-  background: #67c2ff;
-  box-shadow: 0 0 10px rgba(95, 185, 255, .95), 0 0 4px #ffd36b;
+  background: #ff5a14;
+  box-shadow: 0 0 10px rgba(255, 65, 15, .95), 0 0 4px #ffd36b;
   animation: sbTorchDot 2.1s ease-in-out infinite;
 }
 @keyframes sbTorchDot {
@@ -197,16 +197,16 @@ a { color: var(--amber); }
 }
 .sb-eng-lbl {
   font: 700 11px var(--f-mono); letter-spacing: .12em;
-  background: linear-gradient(90deg, #ffd36b 0%, #fff4dc 55%, #8fd3ff 100%);
+  background: linear-gradient(90deg, #ff6a00 0%, #ffd36b 55%, #fff2d6 100%);
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 .sb-eng-ver {
   margin-left: auto;
   padding: 2px 7px; border-radius: 999px;
   font: 700 10px var(--f-mono); letter-spacing: .06em;
-  color: #9ed8ff;
-  background: rgba(80, 165, 255, .14);
-  border: 1px solid rgba(105, 185, 255, .35);
+  color: #ffb86b;
+  background: rgba(255, 75, 20, .18);
+  border: 1px solid rgba(255, 95, 30, .45);
 }
 
 /* ═════════════ ANIMATED SIDEBAR ICONS (ALL 9 LOGOS IN MOTION) ═════════════ */
