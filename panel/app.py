@@ -40,7 +40,8 @@ FAIL_WINDOW = 300.0
 
 # Lightweight read coalescing cache (DB list cached briefly; live telemetry always read fresh from /run/alyan-live.json)
 READ_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-READ_CACHE_TTL = 0.8
+READ_CACHE_TTL = 2.0
+OV_CACHE_TTL = 15.0
 SUB_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 SUB_CACHE_TTL = 2.0
 SUB_MISS_FAILURES: dict[str, list[float]] = {}
@@ -191,9 +192,14 @@ async def api_auth_me(request: Request):
     if not sid or sid not in SESSIONS or SESSIONS[sid].get("exp", 0) <= time.time():
         raise HTTPException(status_code=401, detail="Not signed in")
     sess = SESSIONS[sid]
-    data = await run_ctl(["admin-me", "--username", sess["username"]], actor=sess["username"], ip=client_ip(request))
-    data["csrf"] = sess["csrf"]
-    return data
+    data = await cached_ctl_read(
+        f"me:{sess['username']}",
+        ["admin-me", "--username", sess["username"]],
+        sess["username"],
+        client_ip(request),
+        ttl=5.0,
+    )
+    return {**data, "csrf": sess["csrf"]}
 
 
 def _send_tg_sync(bot_cfg: dict[str, Any], text: str, reply_markup: dict | None = None):
@@ -426,14 +432,43 @@ async def api_auth_logout(request: Request, response: Response):
     return {"ok": True}
 
 
-async def cached_ctl_read(cache_key: str, subcmd: list[str], actor: str, ip: str) -> dict[str, Any]:
+async def cached_ctl_read(
+    cache_key: str,
+    subcmd: list[str],
+    actor: str,
+    ip: str,
+    ttl: float = READ_CACHE_TTL,
+) -> dict[str, Any]:
     now = time.monotonic()
     hit = READ_CACHE.get(cache_key)
-    if hit and (now - hit[0]) < READ_CACHE_TTL:
+    if hit and (now - hit[0]) < ttl:
         return hit[1]
     data = await run_ctl(subcmd, actor=actor, ip=ip)
     READ_CACHE[cache_key] = (time.monotonic(), data)
     return data
+
+
+def overlay_live_overview(data: dict[str, Any], is_viewer: bool = False) -> dict[str, Any]:
+    """Overlay sub-second CPU/RAM/network/services/online counters from /run/alyan-live.json."""
+    snap = read_live_snap()
+    if not snap:
+        return data
+    out = dict(data)
+    for k in ("cpu_pct", "ram_pct", "rx_bps", "tx_bps", "rx_total", "tx_total", "hist", "services"):
+        if k in snap and snap[k] is not None:
+            out[k] = snap[k]
+    try:
+        parts = Path("/proc/loadavg").read_text(encoding="utf-8").split()[:3]
+        if len(parts) == 3:
+            out["load"] = " · ".join(parts)
+    except Exception:
+        pass
+    if not is_viewer:
+        if isinstance(snap.get("ssh_live"), dict):
+            out["ssh_online"] = sum(int(v.get("online", 0)) for v in snap["ssh_live"].values())
+        if isinstance(snap.get("xray_live"), dict):
+            out["xray_online"] = sum(int(v.get("online", 0)) for v in snap["xray_live"].values())
+    return out
 
 
 def invalidate_read_cache():
@@ -545,12 +580,18 @@ def overlay_live_items(data: dict[str, Any], snap_key: str, id_field: str, is_vi
 # ─── Core & Telemetry Routes ─────────────────────────────────────────────────
 @app.get("/api/overview")
 async def api_overview(request: Request, sess: dict = Depends(require_session)):
-    return await cached_ctl_read(f"ov:{sess['username']}", ["overview"], sess["username"], client_ip(request))
+    data = await cached_ctl_read(
+        f"ov:{sess['username']}", ["overview"], sess["username"], client_ip(request), ttl=OV_CACHE_TTL
+    )
+    return overlay_live_overview(data, is_viewer=(sess.get("role") == "viewer"))
 
 
 @app.get("/api/telemetry")
 async def api_telemetry(request: Request, sess: dict = Depends(require_session)):
-    return await cached_ctl_read(f"ov:{sess['username']}", ["telemetry"], sess["username"], client_ip(request))
+    data = await cached_ctl_read(
+        f"ov:{sess['username']}", ["telemetry"], sess["username"], client_ip(request), ttl=OV_CACHE_TTL
+    )
+    return overlay_live_overview(data, is_viewer=(sess.get("role") == "viewer"))
 
 
 # ─── SSH Accounts Routes ─────────────────────────────────────────────────────

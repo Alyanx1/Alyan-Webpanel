@@ -4,7 +4,7 @@
 :root {
   --bg: #050507;
   --bg-2: #0a0a0e;
-  --panel: rgba(15, 15, 20, .80);
+  --panel: rgba(15, 15, 22, .91);
   --panel-solid: #0f0f14;
   --panel-2: #16161d;
   --panel-3: #1d1d26;
@@ -54,7 +54,7 @@ a { color: var(--amber); }
 .center { text-align: center; }
 
 /* ─── Background layers ─── */
-#embers { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
+#embers { position: fixed; inset: 0; z-index: 0; pointer-events: none; will-change: transform; transform: translateZ(0); }
 .aurora {
   position: fixed; inset: 0; z-index: 0; pointer-events: none;
   background:
@@ -138,10 +138,9 @@ a { color: var(--amber); }
   font: 600 14px/1.2 var(--f-display);
   letter-spacing: .04em;
   text-align: left;
-  background: rgba(12, 10, 14, .46);
+  background: rgba(12, 10, 14, .74);
   border: 1px solid rgba(255, 255, 255, .05);
-  backdrop-filter: blur(6px);
-  transition: background .22s, border-color .22s, color .22s, transform .18s, box-shadow .22s;
+  transition: background .16s ease, border-color .16s ease, color .16s ease, transform .16s ease, box-shadow .16s ease;
 }
 .sb-item:hover {
   color: #fff;
@@ -204,11 +203,11 @@ a { color: var(--amber); }
 .ico-xray .bolt-main { transform-box: fill-box; transform-origin: center; animation: xrayFlash 2s infinite; }
 .ico-xray .bolt-arc  { animation: xraySpark 2s infinite; }
 @keyframes xrayFlash {
-  0%, 100% { transform: scale(1); filter: drop-shadow(0 0 2px #ff6a00); }
-  12%      { transform: scale(1.16) rotate(-3deg); filter: drop-shadow(0 0 9px #ffe066); }
-  20%      { transform: scale(0.97); }
-  28%      { transform: scale(1.14) rotate(2deg); filter: drop-shadow(0 0 11px #fff099); }
-  45%      { transform: scale(1); }
+  0%, 100% { transform: scale(1); opacity: .88; }
+  12%      { transform: scale(1.16) rotate(-3deg); opacity: 1; }
+  20%      { transform: scale(0.97); opacity: .9; }
+  28%      { transform: scale(1.14) rotate(2deg); opacity: 1; }
+  45%      { transform: scale(1); opacity: .88; }
 }
 @keyframes xraySpark { 0%, 40%, 100% { opacity: .15; } 12%, 28% { opacity: 1; } }
 
@@ -234,7 +233,7 @@ a { color: var(--amber); }
 .ico-admins .adm-shield { transform-origin: 12px 12px; animation: admShield 2.4s ease-in-out infinite; }
 .ico-admins .adm-check  { stroke-dasharray: 12; animation: admCheck 2.4s ease-in-out infinite; }
 @keyframes admShield { 0%, 100% { transform: scale(.96); } 50% { transform: scale(1.07); } }
-@keyframes admCheck  { 0%, 100% { opacity: .65; } 50% { opacity: 1; filter: drop-shadow(0 0 5px #ffd36b); } }
+@keyframes admCheck  { 0%, 100% { opacity: .65; transform: scale(.97); } 50% { opacity: 1; transform: scale(1.04); } }
 
 /* 8. Telegram: Gliding paper plane + trailing jet stream */
 .ico-tg .tg-plane { transform-origin: 12px 12px; animation: tgFly 2.3s ease-in-out infinite; }
@@ -261,8 +260,7 @@ a { color: var(--amber); }
   position: sticky; top: 0; z-index: 20;
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 12px clamp(14px, 3vw, 28px);
-  background: linear-gradient(180deg, rgba(5,5,7,.92), rgba(5,5,7,.70));
-  backdrop-filter: blur(14px);
+  background: linear-gradient(180deg, rgba(7, 7, 11, .97), rgba(7, 7, 11, .90));
   border-bottom: 1px solid var(--line);
 }
 .hud::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--flame-h); opacity: .5; }
@@ -352,8 +350,9 @@ a { color: var(--amber); }
 
 .mod {
   position: relative; padding: 18px; border-radius: var(--r);
-  background: var(--panel); backdrop-filter: blur(12px);
+  background: var(--panel);
   border: 1px solid var(--line);
+  contain: layout style;
 }
 .mod::before, .mod::after { content: ""; position: absolute; width: 16px; height: 16px; pointer-events: none; border: 2px solid var(--red); opacity: .78; }
 .mod::before { top: -1px; left: -1px; border-right: 0; border-bottom: 0; border-top-left-radius: var(--r); }
@@ -719,4 +718,20 @@ td { padding: 11px 14px; border-top: 1px solid var(--line); font-family: var(--f
   .cards { grid-template-columns: 1fr; }
   .ember-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bn-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@keyframes bayIn {
+  from { opacity: .35; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.view.is-entering { animation: bayIn .14s cubic-bezier(.2,.9,.2,1); }
+.bay-loading {
+  display: grid; place-items: center; gap: 12px; min-height: 220px;
+  color: var(--muted); font: 600 13px var(--f-mono);
+}
+.bay-spinner {
+  width: 30px; height: 30px; border-radius: 50%;
+  border: 2.5px solid rgba(255, 90, 0, .2);
+  border-top-color: var(--orange);
+  animation: spin .65s linear infinite;
 }

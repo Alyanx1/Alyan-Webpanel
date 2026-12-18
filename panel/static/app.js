@@ -273,11 +273,14 @@
     const img = octx.createImageData(W, H);
     const heat = new Float32Array(W * H);
     const ctx = canvas.getContext('2d');
-    let raf = 0, t = 0;
+    let raf = 0, t = 0, lastFrame = 0;
 
-    const tick = () => {
+    const tick = (now = 0) => {
       if (!canvas.isConnected) return;
-      t += 0.08;
+      raf = requestAnimationFrame(tick);
+      if (document.hidden || (now - lastFrame) < 32) return;
+      lastFrame = now;
+      t += 0.13;
       if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) {
         canvas.width = Math.max(32, canvas.clientWidth);
         canvas.height = Math.max(24, canvas.clientHeight);
@@ -310,7 +313,6 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(off, 0, 0, canvas.width, canvas.height);
-      raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     canvas._stopFire = () => cancelAnimationFrame(raf);
@@ -677,6 +679,7 @@
         method: opts.method || 'GET',
         headers,
         cache: 'no-store',
+        signal: opts.signal || undefined,
         body: opts.body ? JSON.stringify(opts.body) : undefined,
         credentials: 'same-origin'
       });
@@ -771,7 +774,11 @@
   }
 
   /* ─── UI Shell & Helpers ─── */
-  const STATE = { bay: 'core', me: null, cfg: null, searchSsh: '', searchXray: '', searchAudit: '', xrayProto: 'vless', timer: null };
+  const STATE = {
+    bay: 'core', me: null, cfg: null, searchSsh: '', searchXray: '', searchAudit: '',
+    xrayProto: 'vless', timer: null, navToken: 0, navAbort: null,
+    isAlive: (tok, bay) => tok === STATE.navToken && bay === STATE.bay
+  };
 
   function toast(msg, kind = 'ok') {
     const el = document.createElement('div');
@@ -899,18 +906,20 @@
 
   function initEmbers() {
     const cv = $('#embers'); if (!cv) return;
-    const ctx = cv.getContext('2d'); let w = 0, h = 0;
+    const ctx = cv.getContext('2d'); let w = 0, h = 0, lastDraw = 0;
     const resize = () => { w = cv.width = window.innerWidth; h = cv.height = window.innerHeight; };
-    resize(); window.addEventListener('resize', resize);
-    const sparks = Array.from({ length: 32 }, () => ({ x: Math.random() * w, y: Math.random() * h, r: 0.8 + Math.random() * 1.9, vy: 0.25 + Math.random() * 0.65, vx: (Math.random() - 0.5) * 0.3, a: 0.2 + Math.random() * 0.45, hue: 12 + Math.random() * 32 }));
-    const draw = () => {
+    resize(); window.addEventListener('resize', resize, { passive: true });
+    const sparks = Array.from({ length: 22 }, () => ({ x: Math.random() * w, y: Math.random() * h, r: 0.9 + Math.random() * 1.8, vy: 0.4 + Math.random() * 0.9, vx: (Math.random() - 0.5) * 0.4, a: 0.22 + Math.random() * 0.45, hue: 12 + Math.random() * 32 }));
+    const draw = (now = 0) => {
+      requestAnimationFrame(draw);
+      if (document.hidden || (now - lastDraw) < 32) return;
+      lastDraw = now;
       ctx.clearRect(0, 0, w, h);
       for (const p of sparks) {
         p.y -= p.vy; p.x += p.vx;
         if (p.y < -10) { p.y = h + 10; p.x = Math.random() * w; }
         ctx.beginPath(); ctx.fillStyle = `hsla(${p.hue},100%,58%,${p.a})`; ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
       }
-      requestAnimationFrame(draw);
     };
     requestAnimationFrame(draw);
   }
@@ -936,12 +945,32 @@
       <div class="bay-actions">${actionsHtml}</div>`;
   }
 
+  function mountViewHtml(html) {
+    const v = $('#view');
+    if (!v) return;
+    v.classList.remove('is-entering');
+    v.innerHTML = html;
+    void v.offsetWidth;
+    v.classList.add('is-entering');
+  }
+
   function go(bay) {
+    const tok = ++STATE.navToken;
+    if (STATE.navAbort) { try { STATE.navAbort.abort(); } catch {} }
+    const ctrl = new AbortController();
+    STATE.navAbort = ctrl;
     STATE.bay = bay;
     clearInterval(STATE.timer);
+    STATE.timer = null;
+    const lf = $('#launcherFire');
+    if (lf && lf._stopFire) { try { lf._stopFire(); } catch {} }
     toggleMobileSidebar(false);
     $$('#sbNav .sb-item[data-go]').forEach(b => b.classList.toggle('on', b.dataset.go === bay));
-    ({
+    const viewEl = $('#view');
+    if (viewEl) {
+      viewEl.innerHTML = `<div class="bay-loading"><div class="bay-spinner"></div><span>Loading ${esc(bay.toUpperCase())}…</span></div>`;
+    }
+    const fn = {
       core: renderCore,
       tunnels: renderTunnels,
       xray: renderXray,
@@ -951,11 +980,21 @@
       admins: renderAdmins,
       signals: renderSignals,
       audit: renderAudit
-    }[bay] || renderCore)();
+    }[bay] || renderCore;
+    Promise.resolve(fn(tok, ctrl.signal)).catch((err) => {
+      if (!err || err.name === 'AbortError' || !STATE.isAlive(tok, bay)) return;
+      if (err.httpStatus === 401) return;
+      const v = $('#view');
+      if (v) {
+        v.innerHTML = `<section class="mod"><div class="empty"><p>Failed to load ${esc(bay)}: ${esc(err.message || 'Network error')}</p><button class="btn btn-flame sm" id="btnBayRetry" style="margin-top:10px">${ic('refresh')}<span>Retry</span></button></div></section>`;
+        const rb = $('#btnBayRetry');
+        if (rb) rb.onclick = () => go(bay);
+      }
+    });
   }
 
   /* ═════════════════════ 1. CORE (Flame Launcher + Centered % Core) ═════════════════════ */
-  async function renderCore() {
+  async function renderCore(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
     const isViewer = STATE.me && STATE.me.role === 'viewer';
     setBayHead(
       'COMMAND DECK · LIVE TELEMETRY',
@@ -972,160 +1011,227 @@
     if (!isViewer && $('#launcherFire')) {
       attachRealFire($('#launcherFire'), { w: 56, h: 32, cool: 4.1 });
     }
-    $('#btnCoreRefresh').onclick = () => renderCore();
     if (!isViewer && $('#btnFlameLauncher')) {
       $('#btnFlameLauncher').onclick = openQuickSheet;
     }
 
-    const draw = async () => {
-      const d = await api('/overview');
+    let coreMounted = false;
+    const setRing = (id, r, pct) => {
+      const el = $(id);
+      if (!el) return;
+      const c = 2 * Math.PI * r;
+      const off = c * (1 - Math.min(100, Math.max(2, pct)) / 100);
+      el.setAttribute('stroke-dasharray', c.toFixed(1));
+      el.setAttribute('stroke-dashoffset', off.toFixed(1));
+    };
+    const setTxt = (id, txt) => { const el = $(id); if (el && el.textContent !== String(txt)) el.textContent = String(txt); };
+
+    const draw = async (useSig) => {
+      const d = await api('/overview', useSig ? { signal: useSig } : {});
+      if (!STATE.isAlive(tok, 'core')) return;
       STATE.cfg = d.cfg; syncHud();
-      const ring = (r, pct, color) => {
+      const ring = (id, r, pct, color) => {
         const c = 2 * Math.PI * r;
         const off = c * (1 - Math.min(100, Math.max(2, pct)) / 100);
         return `<circle class="trk" cx="120" cy="120" r="${r}" stroke-width="9.5"/>
-                <circle class="arc" cx="120" cy="120" r="${r}" stroke="${color}" stroke-width="9.5" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/>`;
+                <circle id="${id}" class="arc" cx="120" cy="120" r="${r}" stroke="${color}" stroke-width="9.5" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/>`;
       };
       const netPct = Math.min(100, Math.round(((d.rx_bps + d.tx_bps) / (125 * 1048576)) * 100) + 8);
       const runCount = d.services.filter(s => s.status === 'running').length;
       const spRx = sparkPath(d.hist.rx, 460, 110);
       const spTx = sparkPath(d.hist.tx, 460, 110);
 
-      $('#view').innerHTML = `
-        <div class="core-top">
-          <section class="mod hot reactor-mod">
-            <div class="reactor">
-              <svg viewBox="0 0 240 240">
-                <circle class="orbit" cx="120" cy="120" r="113" stroke-width="1"/>
-                ${ring(100, d.cpu_pct, '#ff2d2d')}
-                ${ring(83, d.ram_pct, '#ff6a00')}
-                ${ring(66, d.disk_pct, '#ffb000')}
-                ${ring(49, netPct, '#ffd36b')}
-              </svg>
-              <div class="reactor-center">
-                <span class="core-glow"></span>
-                <div class="temp">${d.cpu_pct}<small>%</small></div>
-                <div class="state">${d.cpu_pct > 75 ? 'OVERDRIVE' : 'OPTIMAL'}</div>
+      if (!coreMounted || !$('#coreEmberGrid')) {
+        coreMounted = true;
+        mountViewHtml(`
+          <div class="core-top">
+            <section class="mod hot reactor-mod">
+              <div class="reactor">
+                <svg viewBox="0 0 240 240">
+                  <circle class="orbit" cx="120" cy="120" r="113" stroke-width="1"/>
+                  ${ring('coreArcCpu', 100, d.cpu_pct, '#ff2d2d')}
+                  ${ring('coreArcRam', 83, d.ram_pct, '#ff6a00')}
+                  ${ring('coreArcDisk', 66, d.disk_pct, '#ffb000')}
+                  ${ring('coreArcNet', 49, netPct, '#ffd36b')}
+                </svg>
+                <div class="reactor-center">
+                  <span class="core-glow"></span>
+                  <div class="temp" id="coreTemp">${d.cpu_pct}<small>%</small></div>
+                  <div class="state" id="coreState">${d.cpu_pct > 75 ? 'OVERDRIVE' : 'OPTIMAL'}</div>
+                </div>
+              </div>
+              <div class="reactor-legend">
+                <div class="lg"><i style="background:#ff2d2d"></i><b>CPU CORE</b><span class="v" id="coreValCpu">${d.cpu_pct}%</span><div class="s" id="coreSubCpu">load ${esc(d.load)}</div></div>
+                <div class="lg"><i style="background:#ff6a00"></i><b>MEMORY</b><span class="v" id="coreValRam">${d.ram_pct}%</span><div class="s" id="coreSubRam">${fmtBytes(d.ram_used)} / ${fmtBytes(d.ram_total)}</div></div>
+                <div class="lg"><i style="background:#ffb000"></i><b>STORAGE</b><span class="v" id="coreValDisk">${d.disk_pct}%</span><div class="s" id="coreSubDisk">${fmtBytes(d.disk_used)} / ${fmtBytes(d.disk_total)}</div></div>
+                <div class="lg"><i style="background:#ffd36b"></i><b>THROUGHPUT</b><span class="v" id="coreValNet">↓ ${fmtRate(d.rx_bps)}</span><div class="s" id="coreSubNet">↑ ${fmtRate(d.tx_bps)} · total ${fmtBytes(d.rx_total + d.tx_total)}</div></div>
+              </div>
+            </section>
+
+            <div class="kpis">
+              <div class="mod kpi" style="cursor:pointer" data-nav="tunnels">
+                <div class="k">${ic('tunnel')} SSH ACCOUNTS</div>
+                <div class="v"><span id="coreSshTot">${d.ssh_total}</span> <small>accounts</small></div>
+                <div class="s"><span><i class="dot lit"></i> <b id="coreSshLive">${d.ssh_online}</b> live</span><span>path <b>/alyan</b></span></div>
+              </div>
+              <div class="mod kpi" style="cursor:pointer" data-nav="forge">
+                <div class="k">${ic('lock')} SSL &amp; DOMAIN</div>
+                <div class="v"><span id="coreSslDays">${d.cfg.ssl_days}</span> <small>days valid</small></div>
+                <div class="s"><span><i class="dot lit"></i> <b id="coreSslDom">${esc(d.cfg.domain)}</b></span></div>
+              </div>
+              <div class="mod kpi" style="cursor:pointer" data-nav="engine">
+                <div class="k">${ic('engine')} FLAME STACK</div>
+                <div class="v"><span id="coreStackAct">${runCount}</span> <small>/ <span id="coreStackTot">${d.services.length}</span> active</small></div>
+                <div class="s"><span>80 · 443 · 109 · 143</span></div>
+              </div>
+              <div class="mod kpi" style="cursor:pointer" data-nav="telemetry">
+                <div class="k">${ic('chart')} VPS INFO</div>
+                <div class="v"><small id="coreVpsIp">${esc(d.cfg.ip)}</small></div>
+                <div class="s"><span><b id="coreVpsOs">${esc(d.cfg.os)}</b></span><span id="coreVpsUp">up ${esc(d.cfg.uptime)}</span></div>
               </div>
             </div>
-            <div class="reactor-legend">
-              <div class="lg"><i style="background:#ff2d2d"></i><b>CPU CORE</b><span class="v">${d.cpu_pct}%</span><div class="s">load ${esc(d.load)}</div></div>
-              <div class="lg"><i style="background:#ff6a00"></i><b>MEMORY</b><span class="v">${d.ram_pct}%</span><div class="s">${fmtBytes(d.ram_used)} / ${fmtBytes(d.ram_total)}</div></div>
-              <div class="lg"><i style="background:#ffb000"></i><b>STORAGE</b><span class="v">${d.disk_pct}%</span><div class="s">${fmtBytes(d.disk_used)} / ${fmtBytes(d.disk_total)}</div></div>
-              <div class="lg"><i style="background:#ffd36b"></i><b>THROUGHPUT</b><span class="v">↓ ${fmtRate(d.rx_bps)}</span><div class="s">↑ ${fmtRate(d.tx_bps)} · total ${fmtBytes(d.rx_total + d.tx_total)}</div></div>
+          </div>
+
+          <section class="mod" style="margin-top:14px">
+            <div class="mod-h">
+              <h3>${ic('chart')} Live Flame Stream</h3>
+              <span class="sub" id="coreStreamSub">↓ ${fmtRate(d.rx_bps)} &nbsp;·&nbsp; ↑ ${fmtRate(d.tx_bps)}</span>
             </div>
+            <svg viewBox="0 0 460 110" preserveAspectRatio="none" class="spark">
+              <defs>
+                <linearGradient id="spFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#ff3b1f" stop-opacity=".42"/><stop offset="1" stop-color="#ff3b1f" stop-opacity="0"/>
+                </linearGradient>
+              </defs>
+              <path id="coreSpRxArea" d="${spRx.area}" fill="url(#spFill)"/>
+              <path id="coreSpRxLine" d="${spRx.line}" fill="none" stroke="#ff3b1f" stroke-width="2.2"/>
+              <path id="coreSpTxLine" d="${spTx.line}" fill="none" stroke="#ffb000" stroke-width="1.8" stroke-dasharray="4 3"/>
+            </svg>
           </section>
 
-          <div class="kpis">
-            <div class="mod kpi" style="cursor:pointer" data-nav="tunnels">
-              <div class="k">${ic('tunnel')} SSH ACCOUNTS</div>
-              <div class="v">${d.ssh_total} <small>accounts</small></div>
-              <div class="s"><span><i class="dot lit"></i> <b>${d.ssh_online}</b> live</span><span>path <b>/alyan</b></span></div>
+          <section class="mod" style="margin-top:14px">
+            <div class="mod-h">
+              <h3>${ic('engine')} Ember Service Matrix</h3>
+              <span class="sub">${isViewer ? 'Active service health & status' : 'Click any tile to flip for Start / Restart / Stop / Logs'}</span>
             </div>
-            <div class="mod kpi" style="cursor:pointer" data-nav="forge">
-              <div class="k">${ic('lock')} SSL &amp; DOMAIN</div>
-              <div class="v">${d.cfg.ssl_days} <small>days valid</small></div>
-              <div class="s"><span><i class="dot lit"></i> <b>${esc(d.cfg.domain)}</b></span></div>
-            </div>
-            <div class="mod kpi" style="cursor:pointer" data-nav="engine">
-              <div class="k">${ic('engine')} FLAME STACK</div>
-              <div class="v">${runCount} <small>/ ${d.services.length} active</small></div>
-              <div class="s"><span>80 · 443 · 109 · 143</span></div>
-            </div>
-            <div class="mod kpi" style="cursor:pointer" data-nav="telemetry">
-              <div class="k">${ic('chart')} VPS INFO</div>
-              <div class="v"><small>${esc(d.cfg.ip)}</small></div>
-              <div class="s"><span><b>${esc(d.cfg.os)}</b></span><span>up ${esc(d.cfg.uptime)}</span></div>
-            </div>
-          </div>
-        </div>
-
-        <section class="mod" style="margin-top:14px">
-          <div class="mod-h">
-            <h3>${ic('chart')} Live Flame Stream</h3>
-            <span class="sub">↓ ${fmtRate(d.rx_bps)} &nbsp;·&nbsp; ↑ ${fmtRate(d.tx_bps)}</span>
-          </div>
-          <svg viewBox="0 0 460 110" preserveAspectRatio="none" class="spark">
-            <defs>
-              <linearGradient id="spFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0" stop-color="#ff3b1f" stop-opacity=".42"/><stop offset="1" stop-color="#ff3b1f" stop-opacity="0"/>
-              </linearGradient>
-            </defs>
-            <path d="${spRx.area}" fill="url(#spFill)"/>
-            <path d="${spRx.line}" fill="none" stroke="#ff3b1f" stroke-width="2.2"/>
-            <path d="${spTx.line}" fill="none" stroke="#ffb000" stroke-width="1.8" stroke-dasharray="4 3"/>
-          </svg>
-        </section>
-
-        <section class="mod" style="margin-top:14px">
-          <div class="mod-h">
-            <h3>${ic('engine')} Ember Service Matrix</h3>
-            <span class="sub">${isViewer ? 'Active service health & status' : 'Click any tile to flip for Start / Restart / Stop / Logs'}</span>
-          </div>
-          <div class="ember-grid">
-            ${d.services.map(s => `
-              <div class="ember ${s.status === 'running' ? 'on' : 'bad'}" data-svc="${esc(s.id)}">
-                <div class="ember-in">
-                  <div class="ember-f">
-                    <span class="ember-ic">${ic(s.id.includes('xray') ? 'bolt' : s.id.includes('bot') ? 'send' : 'engine')}</span>
-                    <div>
-                      <div class="ember-n">${esc(s.name)}</div>
-                      <div class="ember-d">${esc(s.desc)}</div>
+            <div class="ember-grid" id="coreEmberGrid">
+              ${d.services.map(s => `
+                <div class="ember ${s.status === 'running' ? 'on' : 'bad'}" data-svc="${esc(s.id)}">
+                  <div class="ember-in">
+                    <div class="ember-f">
+                      <span class="ember-ic">${ic(s.id.includes('xray') ? 'bolt' : s.id.includes('bot') ? 'send' : 'engine')}</span>
+                      <div>
+                        <div class="ember-n">${esc(s.name)}</div>
+                        <div class="ember-d">${esc(s.desc)}</div>
+                      </div>
+                      <div class="ember-s">
+                        <span data-svst><i class="dot ${s.status === 'running' ? 'lit' : 'fire'}"></i> ${esc(s.status)}</span>
+                        <span data-svmem>${esc(s.mem)}</span>
+                      </div>
                     </div>
-                    <div class="ember-s">
-                      <span><i class="dot ${s.status === 'running' ? 'lit' : 'fire'}"></i> ${esc(s.status)}</span>
-                      <span>${esc(s.mem)}</span>
+                    <div class="ember-b">
+                      <button class="ember-x" type="button" data-unflip>×</button>
+                      <div class="ember-n" style="font-size:12px">${esc(s.name)}</div>
+                      <div class="btns">
+                        <button class="btn sm btn-flame" data-sact="restart" data-sid="${esc(s.id)}">Restart</button>
+                        <button class="btn sm ${s.status === 'running' ? 'btn-danger' : ''}" data-svtog="${esc(s.id)}" data-sact="${s.status === 'running' ? 'stop' : 'start'}" data-sid="${esc(s.id)}">${s.status === 'running' ? 'Stop' : 'Start'}</button>
+                        <button class="btn sm" style="grid-column:span 2" data-sact="logs" data-sid="${esc(s.id)}">Logs</button>
+                      </div>
                     </div>
                   </div>
-                  <div class="ember-b">
-                    <button class="ember-x" type="button" data-unflip>×</button>
-                    <div class="ember-n" style="font-size:12px">${esc(s.name)}</div>
-                    <div class="btns">
-                      <button class="btn sm btn-flame" data-sact="restart" data-sid="${esc(s.id)}">Restart</button>
-                      <button class="btn sm ${s.status === 'running' ? 'btn-danger' : ''}" data-sact="${s.status === 'running' ? 'stop' : 'start'}" data-sid="${esc(s.id)}">${s.status === 'running' ? 'Stop' : 'Start'}</button>
-                      <button class="btn sm" style="grid-column:span 2" data-sact="logs" data-sid="${esc(s.id)}">Logs</button>
-                    </div>
-                  </div>
-                </div>
-              </div>`).join('')}
-          </div>
-        </section>`;
+                </div>`).join('')}
+            </div>
+          </section>`);
 
-      $$('[data-nav]', $('#view')).forEach(el => { el.onclick = () => go(el.dataset.nav); });
-      $$('.ember', $('#view')).forEach(tile => {
-        tile.onclick = (e) => {
-          if (isViewer) return;
-          if (e.target.closest('[data-unflip]')) { tile.classList.remove('flip'); return; }
-          if (e.target.closest('[data-sact]')) return;
-          tile.classList.toggle('flip');
-        };
-      });
-      $$('[data-sact]', $('#view')).forEach(btn => {
-        btn.onclick = async (e) => {
-          e.stopPropagation();
-          const { sid, sact } = btn.dataset;
-          if (sact === 'logs') {
-            const r = await api(`/service/${sid}/logs`);
-            openSheet(`${sid} · Journal`, 'SYSTEMD LOGS', `<pre class="term">${esc(r.logs)}</pre>`);
-            return;
-          }
-          await api(`/service/${sid}/${sact}`, { method: 'POST' });
-          toast(`${sid}: ${sact} executed`);
-          draw();
-        };
-      });
+        $$('[data-nav]', $('#view')).forEach(el => { el.onclick = () => go(el.dataset.nav); });
+        $$('.ember', $('#view')).forEach(tile => {
+          tile.onclick = (e) => {
+            if (isViewer) return;
+            if (e.target.closest('[data-unflip]')) { tile.classList.remove('flip'); return; }
+            if (e.target.closest('[data-sact]')) return;
+            tile.classList.toggle('flip');
+          };
+        });
+        $$('[data-sact]', $('#view')).forEach(btn => {
+          btn.onclick = async (e) => {
+            e.stopPropagation();
+            const sid = btn.dataset.sid;
+            const sact = btn.dataset.sact;
+            if (sact === 'logs') {
+              const r = await api(`/service/${sid}/logs`);
+              openSheet(`${sid} · Journal`, 'SYSTEMD LOGS', `<pre class="term">${esc(r.logs)}</pre>`);
+              return;
+            }
+            await api(`/service/${sid}/${sact}`, { method: 'POST' });
+            toast(`${sid}: ${sact} executed`);
+            draw();
+          };
+        });
+        return;
+      }
+
+      // Fast surgical DOM patch on refresh ticks (zero innerHTML rebuild!)
+      setRing('#coreArcCpu', 100, d.cpu_pct);
+      setRing('#coreArcRam', 83, d.ram_pct);
+      setRing('#coreArcDisk', 66, d.disk_pct);
+      setRing('#coreArcNet', 49, netPct);
+      const ct = $('#coreTemp');
+      if (ct) ct.innerHTML = `${d.cpu_pct}<small>%</small>`;
+      setTxt('#coreState', d.cpu_pct > 75 ? 'OVERDRIVE' : 'OPTIMAL');
+      setTxt('#coreValCpu', `${d.cpu_pct}%`);
+      setTxt('#coreSubCpu', `load ${d.load}`);
+      setTxt('#coreValRam', `${d.ram_pct}%`);
+      setTxt('#coreSubRam', `${fmtBytes(d.ram_used)} / ${fmtBytes(d.ram_total)}`);
+      setTxt('#coreValDisk', `${d.disk_pct}%`);
+      setTxt('#coreSubDisk', `${fmtBytes(d.disk_used)} / ${fmtBytes(d.disk_total)}`);
+      setTxt('#coreValNet', `↓ ${fmtRate(d.rx_bps)}`);
+      setTxt('#coreSubNet', `↑ ${fmtRate(d.tx_bps)} · total ${fmtBytes(d.rx_total + d.tx_total)}`);
+      setTxt('#coreSshTot', d.ssh_total);
+      setTxt('#coreSshLive', d.ssh_online);
+      setTxt('#coreSslDays', d.cfg.ssl_days);
+      setTxt('#coreSslDom', d.cfg.domain);
+      setTxt('#coreStackAct', runCount);
+      setTxt('#coreStackTot', d.services.length);
+      setTxt('#coreVpsIp', d.cfg.ip);
+      setTxt('#coreVpsOs', d.cfg.os);
+      setTxt('#coreVpsUp', `up ${d.cfg.uptime}`);
+      setTxt('#coreStreamSub', `↓ ${fmtRate(d.rx_bps)} · ↑ ${fmtRate(d.tx_bps)}`);
+      if ($('#coreSpRxArea')) $('#coreSpRxArea').setAttribute('d', spRx.area);
+      if ($('#coreSpRxLine')) $('#coreSpRxLine').setAttribute('d', spRx.line);
+      if ($('#coreSpTxLine')) $('#coreSpTxLine').setAttribute('d', spTx.line);
+
+      for (const s of d.services) {
+        const tile = $(`.ember[data-svc="${CSS.escape(s.id)}"]`, $('#coreEmberGrid'));
+        if (!tile) continue;
+        const isRun = s.status === 'running';
+        tile.classList.toggle('on', isRun);
+        tile.classList.toggle('bad', !isRun);
+        const stEl = $('[data-svst]', tile);
+        if (stEl) stEl.innerHTML = `<i class="dot ${isRun ? 'lit' : 'fire'}"></i> ${esc(s.status)}`;
+        const memEl = $('[data-svmem]', tile);
+        if (memEl && memEl.textContent !== s.mem) memEl.textContent = s.mem;
+        const togBtn = $('[data-svtog]', tile);
+        if (togBtn) {
+          togBtn.dataset.sact = isRun ? 'stop' : 'start';
+          togBtn.textContent = isRun ? 'Stop' : 'Start';
+          togBtn.classList.toggle('btn-danger', isRun);
+        }
+      }
     };
+
+    $('#btnCoreRefresh').onclick = () => draw();
     let coreBusy = false;
-    await draw();
+    await draw(sig);
+    if (!STATE.isAlive(tok, 'core')) return;
     STATE.timer = setInterval(async () => {
-      if (STATE.bay !== 'core' || document.hidden || coreBusy || $('.ember.flip')) return;
+      if (!STATE.isAlive(tok, 'core') || document.hidden || coreBusy || $('.ember.flip')) return;
       coreBusy = true;
-      try { await draw(); } catch {} finally { coreBusy = false; }
-    }, 1000);
+      try { await draw(sig); } catch {} finally { coreBusy = false; }
+    }, 1500);
   }
 
   /* ═════════════════════ 2. SSH ACCOUNTS (6-Corner SVG + 2s Real-Time Sync) ═════════════════════ */
-  async function renderTunnels() {
+  async function renderTunnels(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
     let items = [];
     let sshBusy = false;
     const isViewer = STATE.me && STATE.me.role === 'viewer';
@@ -1134,7 +1240,8 @@
       ? `<div class="tbl-wrap"><table><thead><tr><th>User</th><th>Client IP</th><th>Network / ISP</th></tr></thead><tbody>${liveIps.map(r => `<tr><td><b>${esc(r.user)}</b></td><td class="mono">${esc(r.ip)}</td><td><span class="pill">${esc(r.isp || 'Checking…')}</span></td></tr>`).join('')}</tbody></table></div>`
       : `<div class="empty"><p>No active SSH-WS, SSL or Dropbear sessions right now.</p></div>`;
 
-    const initData = await api('/ssh');
+    const initData = await api('/ssh', sig ? { signal: sig } : {});
+    if (!STATE.isAlive(tok, 'tunnels')) return;
     items = initData.items || [];
     STATE.cfg = initData.cfg; syncHud();
 
@@ -1285,15 +1392,16 @@
     paintCards();
 
     STATE.timer = setInterval(async () => {
-      if (STATE.bay !== 'tunnels' || document.hidden || sshBusy || $('.acc.is-disintegrating')) return;
+      if (!STATE.isAlive(tok, 'tunnels') || document.hidden || sshBusy || $('.acc.is-disintegrating')) return;
       sshBusy = true;
       try {
-        const res = await api('/ssh');
+        const res = await api('/ssh', sig ? { signal: sig } : {});
+        if (!STATE.isAlive(tok, 'tunnels')) return;
         items = res.items || [];
         STATE.cfg = res.cfg;
         paintCards();
       } catch {} finally { sshBusy = false; }
-    }, 500);
+    }, 1200);
   }
 
   function showSshTicket(u) {
@@ -1375,7 +1483,7 @@
   }
 
 /* ═════════════════════ 3. XRAY (6-Corner SVG Hexagon + 2s Real-Time Sync) ═════════════════════ */
-  async function renderXray() {
+  async function renderXray(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
     let items = [];
     let xrayBusy = false;
     const protos = ['vless', 'vmess', 'trojan'];
@@ -1391,12 +1499,8 @@
       ? `<div class="tbl-wrap"><table><thead><tr><th>Client</th><th>Protocol</th><th>Client IP</th><th>Network / ISP</th></tr></thead><tbody>${liveIps.map(r => `<tr><td><b>${esc(r.user)}</b></td><td>${esc(r.proto)}</td><td class="mono">${esc(r.ip)}</td><td><span class="pill">${esc(r.isp || 'Checking…')}</span></td></tr>`).join('')}</tbody></table></div>`
       : `<div class="empty"><p>No active VLESS, VMess or Trojan sessions right now.</p></div>`;
 
-    let initData = {};
-    try {
-      initData = await api('/xray');
-    } catch (err) {
-      toast(err.message || 'Failed to load Xray accounts', 'err');
-    }
+    const initData = await api('/xray', sig ? { signal: sig } : {});
+    if (!STATE.isAlive(tok, 'xray')) return;
     items = initData.items || [];
     if (initData.cfg) {
       STATE.cfg = initData.cfg;
@@ -1587,15 +1691,16 @@
     paintXrayCards();
 
     STATE.timer = setInterval(async () => {
-      if (STATE.bay !== 'xray' || document.hidden || xrayBusy || $('.acc.is-disintegrating')) return;
+      if (!STATE.isAlive(tok, 'xray') || document.hidden || xrayBusy || $('.acc.is-disintegrating')) return;
       xrayBusy = true;
       try {
-        const res = await api('/xray');
+        const res = await api('/xray', sig ? { signal: sig } : {});
+        if (!STATE.isAlive(tok, 'xray')) return;
         items = res.items || [];
         STATE.cfg = res.cfg;
         paintXrayCards();
       } catch {} finally { xrayBusy = false; }
-    }, 500);
+    }, 1200);
   }
 
   function showXrayLinks(u) {
@@ -1688,8 +1793,9 @@
   
 
   /* ═════════════════════ 3. ENGINE (Services & Listening Ports · 2s Sync) ═════════════════════ */
-  async function renderEngine() {
+  async function renderEngine(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
     let engBusy = false;
+    let lastEngKey = '';
     const isViewer = STATE.me && STATE.me.role === 'viewer';
     setBayHead(
       'DAEMONS & PORTS',
@@ -1700,12 +1806,16 @@
        <button class="btn btn-flame sm" id="btnRestartAll">${ic('bolt')}<span>Restart Full Stack</span></button>`
     );
 
-    const drawEngine = async () => {
-      const { services, ports } = await api('/engine');
+    const drawEngine = async (force = false) => {
+      const { services, ports } = await api('/engine', sig ? { signal: sig } : {});
+      if (!STATE.isAlive(tok, 'engine')) return;
+      const engKey = services.map(s => `${s.id}:${s.status}:${s.mem}:${s.uptime}`).join('|') + '||' + (ports || []).map(p => `${p.port}:${p.addr}:${p.proc}`).join('|');
+      if (!force && engKey === lastEngKey) return;
+      lastEngKey = engKey;
       const pubPorts = (ports || []).filter(p => p.scope === 'public');
       const locPorts = (ports || []).filter(p => p.scope !== 'public');
 
-      $('#view').innerHTML = `
+      mountViewHtml(`
         <div class="grid ${isViewer ? 'g1' : 'g2'}">
           <section class="mod" style="padding:18px 18px 8px">
             <div class="mod-h">
@@ -1759,7 +1869,7 @@
               </div>
             </div>
           </section>`}
-        </div>`;
+        </div>`);
 
       if (!isViewer) {
         $$('[data-svctog]', $('#view')).forEach(b => {
@@ -1787,100 +1897,126 @@
     };
 
     if (!isViewer) {
-      const btnRef = $('#btnRefreshEng'); if (btnRef) btnRef.onclick = drawEngine;
+      const btnRef = $('#btnRefreshEng'); if (btnRef) btnRef.onclick = () => drawEngine(true);
       const btnRst = $('#btnRestartAll'); if (btnRst) btnRst.onclick = async () => {
         await api('/service/all/restart', { method: 'POST' });
         toast('Full tunneling stack restarted cleanly');
-        drawEngine();
+        drawEngine(true);
       };
     }
-    await drawEngine();
+    await drawEngine(true);
+    if (!STATE.isAlive(tok, 'engine')) return;
     STATE.timer = setInterval(async () => {
-      if (STATE.bay !== 'engine' || document.hidden || engBusy) return;
+      if (!STATE.isAlive(tok, 'engine') || document.hidden || engBusy) return;
       engBusy = true;
-      try { await drawEngine(); } catch {} finally { engBusy = false; }
-    }, 1000);
+      try { await drawEngine(false); } catch {} finally { engBusy = false; }
+    }, 2000);
   }
 
-  /* ═════════════════════ 5. VPS INFO (Hardware, Wire-Speed Throughput & Load · 2s Sync) ═════════════════════ */
-  async function renderTelemetry() {
+  /* ═════════════════════ 5. VPS INFO (Hardware, Wire-Speed Throughput & Load · 1.5s Sync) ═════════════════════ */
+  async function renderTelemetry(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
     let telBusy = false;
+    let telMounted = false;
     setBayHead(
       'SERVER SPECS & LIVE TRAFFIC',
       'VPS Info',
       'Hardware profile, kernel BBR + FQ wire-speed engine, live NIC throughput & CPU/Memory curves'
     );
+    const setTxt = (id, txt) => { const el = $(id); if (el && el.textContent !== String(txt)) el.textContent = String(txt); };
 
     const drawTel = async () => {
-      const d = await api('/telemetry');
+      const d = await api('/telemetry', sig ? { signal: sig } : {});
+      if (!STATE.isAlive(tok, 'telemetry')) return;
       STATE.cfg = d.cfg; syncHud();
       const spCpu = sparkPath(d.hist.cpu, 540, 175, 100);
       const spRam = sparkPath(d.hist.ram, 540, 175, 100);
       const spRx = sparkPath(d.hist.rx, 460, 118);
       const spTx = sparkPath(d.hist.tx, 460, 118);
 
-      $('#view').innerHTML = `
-        <div class="grid g2">
-          <section class="mod">
-            <div class="mod-h"><h3>${ic('chart')} VPS Hardware &amp; Network Profile</h3><span class="pill lit">${esc(d.cfg.os)}</span></div>
-            <dl class="kv">
-              <dt>Domain / SNI</dt><dd>${esc(d.cfg.domain)}</dd>
-              <dt>Public IPv4</dt><dd>${esc(d.cfg.ip)}</dd>
-              <dt>Datacenter</dt><dd>${esc(d.cfg.location)} · ${esc(d.cfg.provider)}</dd>
-              <dt>CPU Model</dt><dd>${esc(d.cfg.cpu_model)}</dd>
-              <dt>Kernel</dt><dd>${esc(d.cfg.kernel)}</dd>
-              <dt>System Uptime</dt><dd>${esc(d.cfg.uptime)}</dd>
-              <dt>Memory</dt><dd>${fmtBytes(d.ram_used)} / ${fmtBytes(d.ram_total)} (${d.ram_pct}%)</dd>
-              <dt>Disk Volume</dt><dd>${fmtBytes(d.disk_used)} / ${fmtBytes(d.disk_total)} (${d.disk_pct}%)</dd>
-              <dt>Total Traffic</dt><dd>↓ ${fmtBytes(d.rx_total)} · ↑ ${fmtBytes(d.tx_total)}</dd>
-            </dl>
-          </section>
+      if (!telMounted || !$('#telRxPath')) {
+        telMounted = true;
+        mountViewHtml(`
+          <div class="grid g2">
+            <section class="mod">
+              <div class="mod-h"><h3>${ic('chart')} VPS Hardware &amp; Network Profile</h3><span class="pill lit">${esc(d.cfg.os)}</span></div>
+              <dl class="kv">
+                <dt>Domain / SNI</dt><dd>${esc(d.cfg.domain)}</dd>
+                <dt>Public IPv4</dt><dd>${esc(d.cfg.ip)}</dd>
+                <dt>Datacenter</dt><dd>${esc(d.cfg.location)} · ${esc(d.cfg.provider)}</dd>
+                <dt>CPU Model</dt><dd>${esc(d.cfg.cpu_model)}</dd>
+                <dt>Kernel</dt><dd>${esc(d.cfg.kernel)}</dd>
+                <dt>System Uptime</dt><dd id="telUptime">${esc(d.cfg.uptime)}</dd>
+                <dt>Memory</dt><dd id="telMem">${fmtBytes(d.ram_used)} / ${fmtBytes(d.ram_total)} (${d.ram_pct}%)</dd>
+                <dt>Disk Volume</dt><dd id="telDisk">${fmtBytes(d.disk_used)} / ${fmtBytes(d.disk_total)} (${d.disk_pct}%)</dd>
+                <dt>Total Traffic</dt><dd id="telTraffic">↓ ${fmtBytes(d.rx_total)} · ↑ ${fmtBytes(d.tx_total)}</dd>
+              </dl>
+            </section>
 
-          <section class="mod hot">
-            <div class="mod-h"><h3>${ic('bolt')} Live Wire-Speed Throughput</h3><span class="pill lit">BBR + FQ · Unthrottled</span></div>
-            <div class="st-res" style="margin-bottom:14px">
-              <div class="st"><span>DOWNLOAD RATE</span><b>↓ ${fmtRate(d.rx_bps)}</b></div>
-              <div class="st"><span>UPLOAD RATE</span><b>↑ ${fmtRate(d.tx_bps)}</b></div>
-              <div class="st"><span>LIVE TUNNELS</span><b>${d.ssh_online || 0} online</b></div>
-            </div>
-            <svg viewBox="0 0 460 118" preserveAspectRatio="none" class="spark">
-              <defs>
-                <linearGradient id="telRxFill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0" stop-color="#ff3b1f" stop-opacity=".42"/><stop offset="1" stop-color="#ff3b1f" stop-opacity="0"/>
-                </linearGradient>
-              </defs>
-              <path d="${spRx.area}" fill="url(#telRxFill)"/>
-              <path d="${spRx.line}" fill="none" stroke="#ff3b1f" stroke-width="2.2"/>
-              <path d="${spTx.line}" fill="none" stroke="#ffb000" stroke-width="1.8" stroke-dasharray="4 3"/>
-            </svg>
-            <dl class="kv" style="margin-top:12px">
-              <dt>Congestion Engine</dt><dd>TCP BBR + Fair Queue (FQ Pacing)</dd>
-              <dt>Socket Mode</dt><dd>TCP_NODELAY · Zero Proxy Buffering · Zero Speed Cap</dd>
-              <dt>CPU Load Avg</dt><dd>${esc(d.load)} (${d.cpu_pct}%)</dd>
-            </dl>
-          </section>
+            <section class="mod hot">
+              <div class="mod-h"><h3>${ic('bolt')} Live Wire-Speed Throughput</h3><span class="pill lit">BBR + FQ · Unthrottled</span></div>
+              <div class="st-res" style="margin-bottom:14px">
+                <div class="st"><span>DOWNLOAD RATE</span><b id="telRx">↓ ${fmtRate(d.rx_bps)}</b></div>
+                <div class="st"><span>UPLOAD RATE</span><b id="telTx">↑ ${fmtRate(d.tx_bps)}</b></div>
+                <div class="st"><span>LIVE TUNNELS</span><b id="telOnline">${d.ssh_online || 0} online</b></div>
+              </div>
+              <svg viewBox="0 0 460 118" preserveAspectRatio="none" class="spark">
+                <defs>
+                  <linearGradient id="telRxFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0" stop-color="#ff3b1f" stop-opacity=".42"/><stop offset="1" stop-color="#ff3b1f" stop-opacity="0"/>
+                  </linearGradient>
+                </defs>
+                <path id="telRxArea" d="${spRx.area}" fill="url(#telRxFill)"/>
+                <path id="telRxPath" d="${spRx.line}" fill="none" stroke="#ff3b1f" stroke-width="2.2"/>
+                <path id="telTxPath" d="${spTx.line}" fill="none" stroke="#ffb000" stroke-width="1.8" stroke-dasharray="4 3"/>
+              </svg>
+              <dl class="kv" style="margin-top:12px">
+                <dt>Congestion Engine</dt><dd>TCP BBR + Fair Queue (FQ Pacing)</dd>
+                <dt>Socket Mode</dt><dd>TCP_NODELAY · Zero Proxy Buffering · Zero Speed Cap</dd>
+                <dt>CPU Load Avg</dt><dd id="telLoad">${esc(d.load)} (${d.cpu_pct}%)</dd>
+              </dl>
+            </section>
 
-          <section class="mod span2">
-            <div class="mod-h"><h3>${ic('chart')} CPU &amp; Memory Load Curve</h3><span class="sub">Live 2s rolling window</span></div>
-            <div class="legend">
-              <span><i style="background:#ff2d2d"></i>CPU ${d.cpu_pct}%</span>
-              <span><i style="background:#ffb000"></i>RAM ${d.ram_pct}%</span>
-            </div>
-            <svg viewBox="0 0 540 175" preserveAspectRatio="none" class="chart">
-              <path d="${spCpu.area}" fill="rgba(255,45,45,.16)"/>
-              <path d="${spCpu.line}" fill="none" stroke="#ff2d2d" stroke-width="2.4"/>
-              <path d="${spRam.line}" fill="none" stroke="#ffb000" stroke-width="2" stroke-dasharray="5 4"/>
-            </svg>
-          </section>
-        </div>`;
+            <section class="mod span2">
+              <div class="mod-h"><h3>${ic('chart')} CPU &amp; Memory Load Curve</h3><span class="sub">Live 1.5s rolling window</span></div>
+              <div class="legend">
+                <span><i style="background:#ff2d2d"></i><span id="telCpuLbl">CPU ${d.cpu_pct}%</span></span>
+                <span><i style="background:#ffb000"></i><span id="telRamLbl">RAM ${d.ram_pct}%</span></span>
+              </div>
+              <svg viewBox="0 0 540 175" preserveAspectRatio="none" class="chart">
+                <path id="telCpuArea" d="${spCpu.area}" fill="rgba(255,45,45,.16)"/>
+                <path id="telCpuPath" d="${spCpu.line}" fill="none" stroke="#ff2d2d" stroke-width="2.4"/>
+                <path id="telRamPath" d="${spRam.line}" fill="none" stroke="#ffb000" stroke-width="2" stroke-dasharray="5 4"/>
+              </svg>
+            </section>
+          </div>`);
+        return;
+      }
+
+      setTxt('#telUptime', d.cfg.uptime);
+      setTxt('#telMem', `${fmtBytes(d.ram_used)} / ${fmtBytes(d.ram_total)} (${d.ram_pct}%)`);
+      setTxt('#telDisk', `${fmtBytes(d.disk_used)} / ${fmtBytes(d.disk_total)} (${d.disk_pct}%)`);
+      setTxt('#telTraffic', `↓ ${fmtBytes(d.rx_total)} · ↑ ${fmtBytes(d.tx_total)}`);
+      setTxt('#telRx', `↓ ${fmtRate(d.rx_bps)}`);
+      setTxt('#telTx', `↑ ${fmtRate(d.tx_bps)}`);
+      setTxt('#telOnline', `${d.ssh_online || 0} online`);
+      setTxt('#telLoad', `${d.load} (${d.cpu_pct}%)`);
+      setTxt('#telCpuLbl', `CPU ${d.cpu_pct}%`);
+      setTxt('#telRamLbl', `RAM ${d.ram_pct}%`);
+      if ($('#telRxArea')) $('#telRxArea').setAttribute('d', spRx.area);
+      if ($('#telRxPath')) $('#telRxPath').setAttribute('d', spRx.line);
+      if ($('#telTxPath')) $('#telTxPath').setAttribute('d', spTx.line);
+      if ($('#telCpuArea')) $('#telCpuArea').setAttribute('d', spCpu.area);
+      if ($('#telCpuPath')) $('#telCpuPath').setAttribute('d', spCpu.line);
+      if ($('#telRamPath')) $('#telRamPath').setAttribute('d', spRam.line);
     };
 
     await drawTel();
+    if (!STATE.isAlive(tok, 'telemetry')) return;
     STATE.timer = setInterval(async () => {
-      if (STATE.bay !== 'telemetry' || document.hidden || telBusy) return;
+      if (!STATE.isAlive(tok, 'telemetry') || document.hidden || telBusy) return;
       telBusy = true;
       try { await drawTel(); } catch {} finally { telBusy = false; }
-    }, 1000);
+    }, 1500);
   }
 
   const OLD_STATIC_BANNER_DEFAULT = [
@@ -1993,11 +2129,12 @@
   }
 
   /* ═════════════════════ 6. SETTINGS (Domain, SSL, Port, Dynamic Banner Studio, Admin Security) ═════════════════════ */
-  async function renderForge() {
+  async function renderForge(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
     const [{ cfg }, sshRes] = await Promise.all([
-      api('/auth/me'),
-      api('/ssh').catch(() => ({ items: [] }))
+      api('/auth/me', sig ? { signal: sig } : {}),
+      api('/ssh', sig ? { signal: sig } : {}).catch(() => ({ items: [] }))
     ]);
+    if (!STATE.isAlive(tok, 'forge')) return;
     STATE.cfg = cfg; syncHud();
     const isViewer = STATE.me && STATE.me.role === 'viewer';
     const allSshUsers = (sshRes && Array.isArray(sshRes.items)) ? sshRes.items : [];
@@ -2014,7 +2151,7 @@
       'Domain & SSL · Webpanel Port · Dynamic SSH Banner Studio · Admin Security & Stack Repair'
     );
 
-    $('#view').innerHTML = `
+    mountViewHtml(`
       <div class="grid g2">
         <!-- Domain, SSL & Panel Port -->
         <section class="mod ${isViewer ? 'span2' : ''}">
@@ -2194,7 +2331,7 @@
           </form>
         </section>`;
         })() : ''}
-      </div>`;
+      </div>`);
 
     const bnEd = $('#bannerEditor');
     const bnStaticEd = $('#bannerStaticEditor');
@@ -2409,8 +2546,9 @@
   }
 
   /* ═════════════════════ 7. ADMINS (Super Admin / Reseller / Viewer RBAC) ═════════════════════ */
-  async function renderAdmins() {
-    const { items } = await api('/admins');
+  async function renderAdmins(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
+    const { items } = await api('/admins', sig ? { signal: sig } : {});
+    if (!STATE.isAlive(tok, 'admins')) return;
     const isViewer = STATE.me && STATE.me.role === 'viewer';
     setBayHead(
       'ROLE-BASED ACCESS CONTROL',
@@ -2422,7 +2560,7 @@
       $('#btnNewAdmin').onclick = openAdminForm;
     }
 
-    $('#view').innerHTML = `
+    mountViewHtml(`
       <div class="cards">
         ${items.map(a => `
           <article class="mod acc">
@@ -2442,7 +2580,7 @@
               ${isViewer ? '' : ((a.role === 'super' && items.filter(x => x.role === 'super').length <= 1) || a.username === STATE.me.username ? `<span class="pill lit">${a.role === 'super' ? 'Primary Root Owner' : 'Current Session'}</span>` : `<button class="btn btn-danger sm" data-adel="${esc(a.username)}">${ic('trash')}<span>Revoke</span></button>`)}
             </div>
           </article>`).join('')}
-      </div>`;
+      </div>`);
 
     if (!isViewer) {
       $$('[data-adel]', $('#view')).forEach(b => {
@@ -2509,8 +2647,9 @@
   }
 
   /* ═════════════════════ 8. TELEGRAM (Full User Management Bot) ═════════════════════ */
-  async function renderSignals() {
-    const { cfg } = await api('/auth/me');
+  async function renderSignals(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
+    const { cfg } = await api('/auth/me', sig ? { signal: sig } : {});
+    if (!STATE.isAlive(tok, 'signals')) return;
     const bot = cfg.bot || { enabled: false, token: '', admin_id: '', alerts: true };
     setBayHead(
       'REMOTE TELEGRAM ENGINE',
@@ -2518,7 +2657,7 @@
       'Create, renew & delete SSH accounts, check server load & receive alerts directly in Telegram'
     );
 
-    $('#view').innerHTML = `
+    mountViewHtml(`
       <div class="grid g2">
         <section class="mod hot">
           <div class="mod-h">
@@ -2555,7 +2694,7 @@
             <div><code>/restart</code><span>Restart HAProxy, Nginx, Dropbear or WS-Proxy</span></div>
           </div>
         </section>
-      </div>`;
+      </div>`);
 
     let enabled = !!bot.enabled, alerts = !!bot.alerts;
     $('#swBotOn').onclick = (e) => { enabled = !enabled; e.currentTarget.classList.toggle('on', enabled); };
@@ -2576,27 +2715,32 @@
   }
 
   /* ═════════════════════ 8. LIST (Activity & Event List · 2s Sync) ═════════════════════ */
-  async function renderAudit() {
-    let items = (await api('/audit')).items || [];
+  async function renderAudit(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
+    let items = ((await api('/audit', sig ? { signal: sig } : {})).items) || [];
+    if (!STATE.isAlive(tok, 'audit')) return;
     let auditBusy = false;
+    let lastAuditKey = '';
     setBayHead(
       'ACTIVITY STREAM',
       'List',
       'Chronological list of all account provisions, service actions, SSL updates & logins'
     );
 
-    $('#view').innerHTML = `
+    mountViewHtml(`
       <div class="toolbar">
         <div class="search">${ic('search')}<input id="auditSearch" placeholder="Filter list by user, action or IP…" value="${esc(STATE.searchAudit)}"/></div>
         <span class="live" id="auditLiveMeta"><i class="dot lit"></i> 0 records · live 2s</span>
       </div>
-      <section class="mod" id="auditListHost"></section>`;
+      <section class="mod" id="auditListHost"></section>`);
 
     const paintAudit = () => {
       const host = $('#auditListHost');
       if (!host) return;
       const q = STATE.searchAudit.toLowerCase();
       const list = items.filter(a => !q || `${a.user} ${a.action} ${a.detail} ${a.ip}`.toLowerCase().includes(q));
+      const ak = q + '|' + list.length + '|' + (list[0] ? `${list[0].time}:${list[0].action}:${list[0].detail}` : '');
+      if (ak === lastAuditKey) return;
+      lastAuditKey = ak;
       const meta = $('#auditLiveMeta');
       if (meta) meta.innerHTML = `<i class="dot lit"></i> ${list.length} records · live 2s`;
       host.innerHTML = list.length ? list.map(a => `
@@ -2611,14 +2755,15 @@
     paintAudit();
 
     STATE.timer = setInterval(async () => {
-      if (STATE.bay !== 'audit' || document.hidden || auditBusy) return;
+      if (!STATE.isAlive(tok, 'audit') || document.hidden || auditBusy) return;
       auditBusy = true;
       try {
-        const res = await api('/audit');
+        const res = await api('/audit', sig ? { signal: sig } : {});
+        if (!STATE.isAlive(tok, 'audit')) return;
         items = res.items || [];
         paintAudit();
       } catch {} finally { auditBusy = false; }
-    }, 1000);
+    }, 2000);
   }
 
   /* ═════════════════════ FLAME LAUNCHER & COMMAND PALETTE ═════════════════════ */
