@@ -347,37 +347,56 @@
       }
     `;
     const fsSrc = `
+      #ifdef GL_FRAGMENT_PRECISION_HIGH
       precision highp float;
+      #else
+      precision mediump float;
+      #endif
       varying vec2 v_uv;
       uniform float u_time;
       uniform vec2 u_res;
 
-      float hash(vec2 p) {
-        p = fract(p * vec2(123.34, 456.21));
-        p += dot(p, p + 45.32);
-        return fract(p.x * p.y);
+      vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+      vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+      vec3 permute(vec3 x) { return mod289(((x * 34.0) + 1.0) * x); }
+
+      // Isotropic 2D Simplex noise: eliminates mobile float-precision & axis-aligned horizontal lines
+      float snoise(vec2 v) {
+        const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+        vec2 i  = floor(v + dot(v, C.yy));
+        vec2 x0 = v - i + dot(i, C.xx);
+        vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+        vec4 x12 = x0.xyxy + C.xxzz;
+        x12.xy -= i1;
+        i = mod289(i);
+        vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+        vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+        m = m * m;
+        m = m * m;
+        vec3 x = 2.0 * fract(p * C.www) - 1.0;
+        vec3 h = abs(x) - 0.5;
+        vec3 ox = floor(x + 0.5);
+        vec3 a0 = x - ox;
+        m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+        vec3 g;
+        g.x = a0.x * x0.x + h.x * x0.y;
+        g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+        return 0.5 + 0.5 * (130.0 * dot(m, g));
       }
-      float noise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        float a = hash(i);
-        float b = hash(i + vec2(1.0, 0.0));
-        float c = hash(i + vec2(0.0, 1.0));
-        float d = hash(i + vec2(1.0, 1.0));
-        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-      }
+
       float fbm(vec2 p) {
         float v = 0.0;
-        float amp = 0.52;
+        float amp = 0.50;
         mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+        p = rot * p;
         for (int i = 0; i < 5; i++) {
-          v += amp * noise(p);
-          p = rot * p * 2.03 + vec2(1.7, 9.2);
+          v += amp * snoise(p);
+          p = rot * p * 2.03 + vec2(3.1, 7.7);
           amp *= 0.5;
         }
-        return v;
+        return clamp(v, 0.0, 1.0);
       }
+
       void main() {
         vec2 uv = v_uv;
         float aspect = u_res.x / max(1.0, u_res.y);
@@ -385,45 +404,47 @@
         float y = uv.y;
         float t = u_time * 1.48;
 
-        // Multi-scale domain warps + swirl for crisp curling flame tongues
-        vec2 q = vec2(fbm(vec2(x * 1.15, y * 2.25 - t * 0.88)),
-                      fbm(vec2(x * 1.35 + 4.1, y * 2.55 - t * 1.18)));
-        float swirl = sin(y * 10.5 - t * 3.4 + q.x * 5.2) * 0.14 * smoothstep(0.05, 0.75, y);
-        vec2 warp = vec2(x + swirl + (q.x - 0.5) * 1.45, y * 2.95 - t * 1.48 + q.y * 1.25);
+        // Multi-scale isotropic warps + 2D swirl (zero horizontal bands)
+        vec2 q = vec2(fbm(vec2(x * 1.15, y * 2.15 - t * 0.88)),
+                      fbm(vec2(x * 1.35 + 4.1, y * 2.45 - t * 1.18)));
+        float swirl = sin(y * 7.2 - t * 3.1 + x * 2.6 + q.x * 5.2) * 0.13 * smoothstep(0.05, 0.75, y);
+        vec2 warp = vec2(x + swirl + (q.x - 0.5) * 1.45, y * 2.85 - t * 1.48 + q.y * 1.25);
 
-        float turb = fbm(warp * vec2(1.65, 1.05));
-        float licks = fbm(vec2(x * 3.8 + q.y * 2.35 + swirl * 1.4, y * 5.5 - t * 2.25));
-        float fineRaw = fbm(vec2(x * 7.2 - q.x * 2.9, y * 9.4 - t * 3.15));
+        float turb = fbm(warp * vec2(1.55, 1.05));
+        float licks = fbm(vec2(x * 3.4 + q.y * 2.25 + swirl * 1.4, y * 5.0 - t * 2.20));
+        float fineRaw = fbm(vec2(x * 6.4 - q.x * 2.7, y * 8.4 - t * 3.05));
         float veins = pow(1.0 - abs(fineRaw * 2.0 - 1.0), 1.65);
-        float wisps = fbm(vec2(x * 11.5 + fineRaw * 2.1, y * 14.0 - t * 3.9));
+        float wisps = fbm(vec2(x * 9.8 + fineRaw * 2.0, y * 12.2 - t * 3.7));
 
-        float flameNoise = turb * 0.44 + licks * 0.34 + veins * 0.14 + wisps * 0.08;
+        float flameNoise = turb * 0.45 + licks * 0.33 + veins * 0.14 + wisps * 0.08;
 
-        // +15% taller reach & contrast pockets between flame licks
         float env = smoothstep(0.99, 0.02, y);
         float edgeFade = 1.0 - smoothstep(0.32, 1.05, abs(uv.x - 0.5) * (1.2 + y * 0.8));
         float intensity = (flameNoise * 1.42 + 0.19 * (1.0 - y)) * env * mix(0.75, 1.14, edgeFade);
-        intensity -= (1.0 - licks) * 0.10 * smoothstep(0.18, 0.85, y);
+        intensity -= (1.0 - licks) * 0.09 * smoothstep(0.18, 0.85, y);
 
-        float heat = smoothstep(0.15, 0.92, intensity);
-        vec3 deep = vec3(0.85, 0.05, 0.02);
-        vec3 mid  = vec3(1.00, 0.44, 0.05);
-        vec3 gold = vec3(1.00, 0.90, 0.40);
-        vec3 hotWhite = vec3(1.00, 0.97, 0.82);
-        vec3 blueCore = vec3(0.35, 0.72, 1.00);
-        vec3 blueHot  = vec3(0.72, 0.92, 1.00);
+        float heat = smoothstep(0.14, 0.90, intensity);
+        vec3 deep = vec3(0.92, 0.06, 0.02);
+        vec3 mid  = vec3(1.00, 0.46, 0.05);
+        vec3 gold = vec3(1.00, 0.92, 0.44);
+        vec3 hotWhite = vec3(1.00, 0.98, 0.86);
+        vec3 blueCore = vec3(0.35, 0.74, 1.00);
+        vec3 blueHot  = vec3(0.75, 0.94, 1.00);
 
-        vec3 col = mix(deep, mid, smoothstep(0.10, 0.52, heat));
-        col = mix(col, gold, smoothstep(0.46, 0.84, heat));
-        float coreRibbons = smoothstep(0.68, 0.96, heat + veins * 0.18 - 0.08);
-        col = mix(col, hotWhite, coreRibbons * 0.52);
+        vec3 col = mix(deep, mid, smoothstep(0.10, 0.50, heat));
+        col = mix(col, gold, smoothstep(0.44, 0.82, heat));
+        float coreRibbons = smoothstep(0.66, 0.95, heat + veins * 0.18 - 0.08);
+        col = mix(col, hotWhite, coreRibbons * 0.55);
 
         float blueZone = smoothstep(0.25, 0.0, y) * smoothstep(0.40, 0.88, heat);
         vec3 blueTint = mix(blueCore, blueHot, smoothstep(0.45, 0.92, veins + heat * 0.35));
         col = mix(col, blueTint, blueZone * 0.80);
 
-        float alpha = clamp(heat * 0.86, 0.0, 1.0);
-        gl_FragColor = vec4(col * alpha * 1.28, alpha);
+        // Mobile-safe R2 sub-pixel dither + strict premultiplied alpha invariant (rgb <= alpha)
+        float dither = (fract(dot(floor(gl_FragCoord.xy), vec2(0.754877666, 0.56984029))) - 0.5) * 0.008;
+        float alpha = clamp(heat * 0.90 + dither * heat, 0.0, 1.0);
+        col = clamp(col * 1.18, 0.0, 1.0);
+        gl_FragColor = vec4(col * alpha, alpha);
       }
     `;
 
@@ -437,6 +458,9 @@
     gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
     gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
     gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      return attachRealFire(glCanvas, { w: 68, h: 150, cool: 3.3 });
+    }
     gl.useProgram(prog);
 
     const buf = gl.createBuffer();
@@ -463,8 +487,9 @@
     const resize = () => {
       const w = glCanvas.clientWidth || 256;
       const h = glCanvas.clientHeight || 720;
-      glCanvas.width = Math.max(160, Math.round(w * 0.85));
-      glCanvas.height = Math.max(320, Math.round(h * 0.85));
+      const scale = Math.min(1.5, Math.max(0.85, (window.devicePixelRatio || 1) * 0.65));
+      glCanvas.width = Math.max(180, Math.round(w * scale));
+      glCanvas.height = Math.max(360, Math.round(h * scale));
       if (sparkCanvas) {
         sparkCanvas.width = w;
         sparkCanvas.height = h;
@@ -472,6 +497,11 @@
     };
     resize();
     window.addEventListener('resize', resize, { passive: true });
+    let ro = null;
+    if (window.ResizeObserver) {
+      ro = new ResizeObserver(resize);
+      ro.observe(glCanvas);
+    }
 
     let raf = 0;
     let lastSp = 0;
@@ -533,6 +563,7 @@
     glCanvas._stopFire = () => {
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', resize);
+      if (ro) ro.disconnect();
     };
     return glCanvas._stopFire;
   }
