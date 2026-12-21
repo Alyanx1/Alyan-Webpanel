@@ -190,7 +190,14 @@
     .sc-close { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); background: rgba(255, 255, 255, .06); }
     .sc-close:hover { color: #fff; background: rgba(255, 255, 255, .12); }
     .sc-msgs { flex: 1; overflow-y: auto; padding: 13px; display: flex; flex-direction: column; gap: 9px; }
-    .sc-msg { max-width: 84%; padding: 9px 12px; border-radius: 14px; font-size: 12.8px; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .sc-msg { max-width: 84%; padding: 9px 12px; border-radius: 14px; font-size: 12.8px; line-height: 1.45; overflow-wrap: anywhere; }
+    .sc-msg-txt { white-space: pre-wrap; word-break: break-word; }
+    .sc-adm-lbl {
+      display: inline-block; padding: 1px 6px; margin-right: 6px; border-radius: 6px;
+      font: 800 10.5px/1.35 var(--f-mono); letter-spacing: .04em; text-transform: uppercase;
+      background: rgba(255, 106, 0, .22); color: var(--gold);
+      border: 1px solid rgba(255, 130, 30, .45); vertical-align: baseline;
+    }
     .sc-msg.in { align-self: flex-start; background: rgba(255, 255, 255, .065); border: 1px solid rgba(255, 255, 255, .09); border-bottom-left-radius: 4px; }
     .sc-msg.out { align-self: flex-end; background: linear-gradient(135deg, rgba(255, 72, 18, .24), rgba(255, 140, 0, .18)); border: 1px solid rgba(255, 115, 35, .42); border-bottom-right-radius: 4px; }
     .sc-tm { font: 500 10px var(--f-mono); color: var(--dim); margin-top: 4px; }
@@ -573,7 +580,8 @@
       const scInput = document.getElementById('subChatInput');
       const scSendBtn = document.getElementById('subChatSend');
       let chatSig = '';
-      let chatBusy = false;
+      let chatInflight = null;
+      let lastChatMsgs = [];
 
       const fmtChatTs = (ts) => {
         if (!ts) return '';
@@ -583,47 +591,55 @@
 
       function renderChatMessages(msgs, forceScroll = false) {
         const list = msgs || [];
-        const sig = JSON.stringify(list.map(m => [m.id, m.ts]));
+        lastChatMsgs = list;
+        const sig = JSON.stringify(list.map(m => [m.id, m.ts, m.sender]));
         if (sig === chatSig && !forceScroll) return;
         chatSig = sig;
-        const welcome = '<div class="sc-msg in"><div>Hi! What can I do for you?</div><div class="sc-tm">Support Team</div></div>';
-        const body = list.map(m => `
-          <div class="sc-msg ${m.sender === 'user' ? 'out' : 'in'}">
-            <div>${esc(m.body)}</div>
-            <div class="sc-tm">${m.sender === 'user' ? esc(fmtChatTs(m.ts)) : 'Support · ' + esc(fmtChatTs(m.ts))}</div>
-          </div>`).join('');
+        const welcome = '<div class="sc-msg in"><div class="sc-msg-txt">Hi! What can I do for you?</div><div class="sc-tm">Support Team</div></div>';
+        const body = list.map(m => {
+          if (m.sender === 'user') {
+            return `<div class="sc-msg out"><div class="sc-msg-txt">${esc(m.body)}</div><div class="sc-tm">${esc(fmtChatTs(m.ts))}</div></div>`;
+          }
+          return `<div class="sc-msg in"><div><span class="sc-adm-lbl">Admin:</span><span class="sc-msg-txt">${esc(m.body)}</span></div><div class="sc-tm">Admin · ${esc(fmtChatTs(m.ts))}</div></div>`;
+        }).join('');
         scMsgs.innerHTML = welcome + body;
         scMsgs.scrollTop = scMsgs.scrollHeight;
       }
 
-      async function syncChat(markRead = false) {
-        if (!token || scFab.hidden || chatBusy) return;
-        chatBusy = true;
-        try {
-          if (markRead) {
-            await fetch(`/sub/${encodeURIComponent(token)}/chat/read`, { method: 'POST' });
-          }
-          const res = await fetch(`/sub/${encodeURIComponent(token)}/chat`, { cache: 'no-store' });
-          if (!res.ok) return;
-          const data = await res.json();
-          const unr = (!scBox.hidden) ? 0 : Number(data.unread || 0);
-          scBadge.textContent = String(unr);
-          scBadge.hidden = unr <= 0;
-          if (!scBox.hidden && Number(data.unread || 0) > 0) {
-            fetch(`/sub/${encodeURIComponent(token)}/chat/read`, { method: 'POST' }).catch(() => {});
-          }
-          renderChatMessages(data.messages || []);
-        } catch {} finally {
-          chatBusy = false;
+      async function syncChat(markRead = false, force = false) {
+        if (!token || scFab.hidden) return;
+        if (chatInflight) {
+          if (!force && !markRead) return;
+          try { await chatInflight; } catch {}
         }
+        chatInflight = (async () => {
+          try {
+            if (markRead) {
+              await fetch(`/sub/${encodeURIComponent(token)}/chat/read`, { method: 'POST' });
+            }
+            const res = await fetch(`/sub/${encodeURIComponent(token)}/chat`, { cache: 'no-store' });
+            if (!res.ok) return;
+            const data = await res.json();
+            const unr = (!scBox.hidden) ? 0 : Number(data.unread || 0);
+            scBadge.textContent = String(unr);
+            scBadge.hidden = unr <= 0;
+            if (!scBox.hidden && Number(data.unread || 0) > 0) {
+              fetch(`/sub/${encodeURIComponent(token)}/chat/read`, { method: 'POST' }).catch(() => {});
+            }
+            renderChatMessages(data.messages || [], force);
+          } catch {} finally {
+            chatInflight = null;
+          }
+        })();
+        return chatInflight;
       }
 
       scFab.onclick = () => {
         scBox.hidden = !scBox.hidden;
         if (!scBox.hidden) {
           scBadge.hidden = true;
-          renderChatMessages([], true);
-          syncChat(true);
+          renderChatMessages(lastChatMsgs, true);
+          syncChat(true, true);
           setTimeout(() => scInput.focus(), 40);
         }
       };
@@ -647,7 +663,7 @@
           }
           scInput.value = '';
           chatSig = '';
-          await syncChat(false);
+          await syncChat(false, true);
         } catch {
           showToast('Network error — retry');
         } finally {

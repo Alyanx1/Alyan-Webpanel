@@ -3139,7 +3139,7 @@
               <b id="chatHeadUser">No active chat</b>
               <span class="proto-pill" id="chatHeadProto" hidden>SSH</span>
             </div>
-            ${!isViewer ? `<button type="button" class="btn btn-sm" id="btnChatClear" hidden>${ic('trash')}<span>Clear</span></button>` : ''}
+            ${!isViewer ? `<button type="button" class="btn sm" id="btnChatClear" hidden>${ic('trash')}<span>Clear</span></button>` : ''}
           </div>
           <div class="chat-stream" id="chatStream"></div>
           ${!isViewer ? `
@@ -3268,7 +3268,7 @@
         try {
           await api(`/chat/thread/${encodeURIComponent(activeTid)}/reply`, {
             method: 'POST',
-            body: JSON.stringify({ text: txt })
+            body: { text: txt }
           });
           inp.value = '';
           lastMsgsSig = '';

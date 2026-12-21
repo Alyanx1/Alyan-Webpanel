@@ -888,6 +888,8 @@ async def sub_chat_post(token: str, request: Request):
     SUB_CHAT_POSTS[ip] = recent + [now_wall]
 
     b = await request.json()
+    if not isinstance(b, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
     text = str(b.get("text") or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
@@ -929,6 +931,8 @@ async def api_chat_thread_get(thread_id: str, request: Request, sess: dict = Dep
 async def api_chat_reply(thread_id: str, request: Request, sess: dict = Depends(require_session)):
     tid = _valid_thread_id(thread_id)
     b = await request.json()
+    if not isinstance(b, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
     text = str(b.get("text") or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="Reply cannot be empty")
