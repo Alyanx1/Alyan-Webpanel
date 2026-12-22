@@ -472,6 +472,8 @@ def overlay_live_overview(data: dict[str, Any], is_viewer: bool = False) -> dict
             out["xray_online"] = sum(int(v.get("online", 0)) for v in snap["xray_live"].values())
         if isinstance(snap.get("mtproto_live"), dict):
             out["mtproto_online"] = sum(int(v.get("online", 0)) for v in snap["mtproto_live"].values())
+        if "zivpn_online" in snap and int(out.get("zivpn_total") or 0) > 0:
+            out["zivpn_online"] = int(snap.get("zivpn_online") or 0)
     return out
 
 
@@ -733,6 +735,49 @@ async def api_mtproto_edit(mtp_id: str, request: Request, sess: dict = Depends(r
 @app.delete("/api/mtproto/{mtp_id}")
 async def api_mtproto_delete(mtp_id: str, request: Request, sess: dict = Depends(require_session)):
     res = await run_ctl(["mtproto-del", "--id", mtp_id], actor=sess["username"], ip=client_ip(request))
+    invalidate_read_cache()
+    return res
+
+
+# ─── ZiVPN UDP Tunnel Routes ─────────────────────────────────────────────────
+@app.get("/api/zivpn")
+async def api_zivpn_list(request: Request, sess: dict = Depends(require_session)):
+    return await cached_ctl_read(f"ziv:{sess['username']}", ["zivpn-list"], sess["username"], client_ip(request))
+
+
+@app.post("/api/zivpn")
+async def api_zivpn_create(request: Request, sess: dict = Depends(require_session)):
+    b = await request.json()
+    res = await run_ctl(
+        [
+            "zivpn-add",
+            "--username", str(b.get("username") or ""),
+            "--password", str(b.get("password") or ""),
+            "--days", str(int(float(b.get("days") or 30))),
+            "--trial-minutes", str(max(0, int(float(b.get("trial_minutes") or 0)))),
+        ],
+        actor=sess["username"],
+        ip=client_ip(request),
+    )
+    invalidate_read_cache()
+    return res
+
+
+@app.patch("/api/zivpn/{ziv_id}")
+async def api_zivpn_edit(ziv_id: str, request: Request, sess: dict = Depends(require_session)):
+    b = await request.json()
+    res = await run_ctl(
+        ["zivpn-edit", "--id", ziv_id, "--json", json.dumps(b)],
+        actor=sess["username"],
+        ip=client_ip(request),
+    )
+    invalidate_read_cache()
+    return res
+
+
+@app.delete("/api/zivpn/{ziv_id}")
+async def api_zivpn_delete(ziv_id: str, request: Request, sess: dict = Depends(require_session)):
+    res = await run_ctl(["zivpn-del", "--id", ziv_id], actor=sess["username"], ip=client_ip(request))
     invalidate_read_cache()
     return res
 

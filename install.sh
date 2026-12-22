@@ -203,7 +203,7 @@ deploy_project_files() {
   chmod 0755 "${INSTALL_DIR}/cli/menu.sh" "${INSTALL_DIR}/install.sh"
 
   cp -f "${stage}/panel/static/"* "${INSTALL_DIR}/panel/static/"
-  for unit in alyan-wsd alyan-guard alyan-panel alyan-bot alyan-mtproto; do
+  for unit in alyan-wsd alyan-guard alyan-panel alyan-bot alyan-mtproto alyan-zivpn; do
     cp -f "${stage}/services/systemd/${unit}.service" "/etc/systemd/system/${unit}.service"
   done
 
@@ -253,7 +253,7 @@ SUDO
 }
 
 install_license_dropins() {
-  for svc in xray dropbear alyan-sshd haproxy nginx; do
+  for svc in xray dropbear alyan-sshd alyan-zivpn haproxy nginx; do
     mkdir -p "/etc/systemd/system/${svc}.service.d"
     cat >"/etc/systemd/system/${svc}.service.d/99-alyan-license.conf" <<'DROPIN'
 [Service]
@@ -261,6 +261,48 @@ ExecStartPre=/usr/local/bin/alyan-ctl license-check
 RestartPreventExitStatus=2
 DROPIN
   done
+}
+
+install_zivpn_core() {
+  local zbin="/usr/local/bin/zivpn"
+  local zdir="/etc/zivpn"
+  mkdir -p /usr/local/bin "$zdir"
+  if [[ ! -x "$zbin" ]]; then
+    local zasset="udp-zivpn-linux-${ALYAN_ARCH}"
+    local zurl=""
+    for zurl in \
+      "https://github.com/zahidbd2/udp-zivpn/releases/latest/download/${zasset}" \
+      "https://github.com/zahidbd2/udp-zivpn/releases/download/udp-zivpn_1.4.9/${zasset}" \
+      "https://github.com/zahidbd2/udp-zivpn/releases/latest/download/${zasset#udp-}"; do
+      if curl -fsSL --retry 2 --connect-timeout 10 -o "${zbin}.tmp" "$zurl" 2>/dev/null && [[ -s "${zbin}.tmp" ]]; then
+        mv "${zbin}.tmp" "$zbin"
+        chmod +x "$zbin"
+        break
+      fi
+      rm -f "${zbin}.tmp"
+    done
+  fi
+  if [[ ! -s "${zdir}/server.crt" || ! -s "${zdir}/server.key" ]]; then
+    openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+      -keyout "${zdir}/server.key" -out "${zdir}/server.crt" \
+      -subj "/CN=${CUSTOM_DOMAIN:-zivpn.local}" >/dev/null 2>&1 || true
+    chmod 600 "${zdir}/server.key" 2>/dev/null || true
+  fi
+  cat >/etc/sysctl.d/99-alyan-zivpn.conf <<'ZSYS'
+# Alyan ZiVPN UDP Kernel Buffer & Conntrack Tuning
+net.core.rmem_max = 33554432
+net.core.wmem_max = 33554432
+net.core.rmem_default = 4194304
+net.core.wmem_default = 4194304
+net.ipv4.udp_mem = 65536 131072 262144
+net.ipv4.udp_rmem_min = 16384
+net.ipv4.udp_wmem_min = 16384
+net.ipv4.ip_forward = 1
+net.netfilter.nf_conntrack_udp_timeout = 60
+net.netfilter.nf_conntrack_udp_timeout_stream = 300
+net.netfilter.nf_conntrack_max = 262144
+ZSYS
+  sysctl -p /etc/sysctl.d/99-alyan-zivpn.conf >/dev/null 2>&1 || true
 }
 
 # ─── Fast Live Hot-Update Mode (`install.sh --update`) ───────────────────────
@@ -318,7 +360,11 @@ except Exception:
     if systemctl is-enabled --quiet alyan-mtproto 2>/dev/null; then
       systemctl restart alyan-mtproto || true
     fi
+    if systemctl is-enabled --quiet alyan-zivpn 2>/dev/null; then
+      systemctl restart alyan-zivpn || true
+    fi
   }
+  run_task 72 "Ensuring ZiVPN UDP binary & kernel buffers" install_zivpn_core
   run_task 100 "Applying Kernel BBR+FQ & restarting tunneling stack" rebuild_and_restart
   echo -e "\n  ${C_OK}✔ Live Wire-Speed Update Complete! Refresh your Webpanel tab (Ctrl+F5).${C_RST}"
   echo -e "  ${C_GRY}Tip: Next time you can also just run ${C_GLD}alyan-update${C_GRY} or ${C_GLD}menu${C_GRY} → Option 1.${C_RST}\n"
@@ -449,6 +495,7 @@ WantedBy=multi-user.target
 UNIT
 }
 run_task 66 "Installing Xray-Core (VLESS · VMess · Trojan · XHTTP)" install_xray_core
+run_task 72 "Installing ZiVPN UDP Engine (Port 5667 · Hop 6000-19999)" install_zivpn_core
 
 setup_panel_runtime() {
   ensure_panel_service_user

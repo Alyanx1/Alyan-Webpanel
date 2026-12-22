@@ -44,12 +44,17 @@ SSL_CACHE = Path("/run/alyan-ssl-cache.json")
 BOT_CONF = ETC_DIR / "bot.json"
 MTPROTO_CONF = ETC_DIR / "mtproto.json"
 MTPROTO_METRICS_PORT = 9785
+ZIVPN_BIN = Path("/usr/local/bin/zivpn")
+ZIVPN_CONF_DIR = Path("/etc/zivpn")
+ZIVPN_CONF = ZIVPN_CONF_DIR / "config.json"
+ZIVPN_CHAIN = "ALYAN_ZIVPN"
 BANNER_FILE = ETC_DIR / "banner.txt"
 CREDS_FILE = ETC_DIR / "credentials.txt"
 
 SAFE_USER_RE = re.compile(r"^[A-Za-z0-9_-]{1,31}$")
 SAFE_DOMAIN_RE = re.compile(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
 SAFE_HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
+SAFE_ZIVPN_PW_RE = re.compile(r"^[\x21-\x7e]{1,64}$")
 RESERVED_USERS = {
     "root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail",
     "news", "uucp", "proxy", "www-data", "backup", "list", "irc", "gnats",
@@ -63,6 +68,7 @@ MANAGED_SERVICES = [
     ("dropbear",      "Dropbear SSH",         "Direct Tunnel Ports 109 / 143"),
     ("alyan-wsd",     "Alyan WS-Proxy",       "GET /alyan 101 + Real-IP Bridge"),
     ("xray",          "Xray-Core Multi-Engine", "VLESS · VMess · Trojan · XHTTP"),
+    ("alyan-zivpn",   "ZiVPN UDP Engine",     "UDP 5667 · Hop 6000-19999"),
     ("alyan-guard",   "Alyan Guard",          "GB Quota · Expiry · IP Enforcer"),
     ("alyan-bot",     "Telegram Bot",         "Full User & Server Control"),
     ("alyan-mtproto", "Telegram MTProxy",     "Fake-TLS MTProto Proxy"),
@@ -95,8 +101,9 @@ def new_sub_token(conn: sqlite3.Connection) -> str:
         clash = conn.execute(
             "SELECT 1 FROM ssh_users WHERE sub_token = ? "
             "UNION SELECT 1 FROM xray_users WHERE sub_token = ? "
-            "UNION SELECT 1 FROM mtproto_users WHERE sub_token = ?",
-            (tok, tok, tok),
+            "UNION SELECT 1 FROM mtproto_users WHERE sub_token = ? "
+            "UNION SELECT 1 FROM zivpn_users WHERE sub_token = ?",
+            (tok, tok, tok, tok),
         ).fetchone()
         if not clash:
             return tok
@@ -163,6 +170,17 @@ def get_db() -> sqlite3.Connection:
             sub_token  TEXT NOT NULL DEFAULT '',
             trial_exp  INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS zivpn_users (
+            id         TEXT PRIMARY KEY,
+            username   TEXT NOT NULL,
+            password   TEXT NOT NULL,
+            expiry     TEXT NOT NULL,
+            status     TEXT NOT NULL DEFAULT 'active',
+            owner      TEXT NOT NULL DEFAULT 'admin',
+            created    TEXT NOT NULL,
+            sub_token  TEXT NOT NULL DEFAULT '',
+            trial_exp  INTEGER NOT NULL DEFAULT 0
+        );
         CREATE TABLE IF NOT EXISTS audit_log (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
             created_at TEXT NOT NULL,
@@ -194,7 +212,7 @@ def get_db() -> sqlite3.Connection:
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN trial_exp INTEGER NOT NULL DEFAULT 0")
         if tbl == "ssh_users" and "dynamic_banner" not in cols:
             conn.execute("ALTER TABLE ssh_users ADD COLUMN dynamic_banner INTEGER NOT NULL DEFAULT 0")
-    for tbl, pk in (("ssh_users", "username"), ("xray_users", "uuid"), ("mtproto_users", "id")):
+    for tbl, pk in (("ssh_users", "username"), ("xray_users", "uuid"), ("mtproto_users", "id"), ("zivpn_users", "id")):
         missing = conn.execute(f"SELECT {pk} FROM {tbl} WHERE sub_token IS NULL OR sub_token = ''").fetchall()
         for mr in missing:
             conn.execute(f"UPDATE {tbl} SET sub_token = ? WHERE {pk} = ?", (new_sub_token(conn), mr[0]))
@@ -469,12 +487,243 @@ def sync_mtproto_config(conn: sqlite3.Connection, apply_service: bool = True, fo
         subprocess.run(["systemctl", "disable", "alyan-mtproto"], stderr=subprocess.DEVNULL)
 
 
+DEFAULT_ZIVPN_CFG = {
+    "enabled": False,
+    "port": 5667,
+    "hop_start": 6000,
+    "hop_end": 19999,
+    "obfs": "zivpn",
+    "public_host": "",
+}
+_ZIVPN_DISABLED_SENTINEL = [
+    "__alyan_zivpn_disabled_slot_01__",
+    "__alyan_zivpn_disabled_slot_02__",
+]
+
+
+def _is_valid_host_or_ip(value: str) -> bool:
+    v = (value or "").strip().lower().rstrip(".")
+    if not v:
+        return False
+    if SAFE_DOMAIN_RE.match(v):
+        return True
+    parts = v.split(".")
+    if len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+        return True
+    return False
+
+
+def get_zivpn_cfg(conn: sqlite3.Connection) -> dict:
+    raw = {}
+    try:
+        raw = json.loads(get_setting(conn, "zivpn_json", "{}"))
+    except Exception:
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    out = dict(DEFAULT_ZIVPN_CFG)
+    out["enabled"] = bool(raw.get("enabled", False))
+    try:
+        prt = int(raw.get("port") or 5667)
+        out["port"] = prt if 1024 <= prt <= 65535 else 5667
+    except Exception:
+        out["port"] = 5667
+    try:
+        hs = int(raw.get("hop_start") or 6000)
+        he = int(raw.get("hop_end") or 19999)
+        if 1024 <= hs < he <= 65535 and not (hs <= out["port"] <= he):
+            out["hop_start"] = hs
+            out["hop_end"] = he
+    except Exception:
+        pass
+    obfs = str(raw.get("obfs") or "zivpn").strip()
+    out["obfs"] = obfs if SAFE_ZIVPN_PW_RE.match(obfs) else "zivpn"
+    ph = str(raw.get("public_host") or "").strip().lower().rstrip(".")
+    out["public_host"] = ph if _is_valid_host_or_ip(ph) else ""
+    return out
+
+
+def clean_zivpn_password(value: str = "") -> str:
+    pw = str(value or "").strip()
+    if not pw:
+        return "".join(secrets.choice("abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(8))
+    if pw.startswith("__alyan_zivpn_disabled"):
+        raise ValueError("Reserved password prefix")
+    if not SAFE_ZIVPN_PW_RE.match(pw):
+        raise ValueError("ZiVPN password must be 1-64 printable ASCII characters without spaces")
+    return pw
+
+
+def _ensure_zivpn_tls_certs() -> None:
+    ZIVPN_CONF_DIR.mkdir(parents=True, exist_ok=True)
+    crt = ZIVPN_CONF_DIR / "server.crt"
+    key = ZIVPN_CONF_DIR / "server.key"
+    if not crt.exists() or not key.exists():
+        subprocess.run(
+            [
+                "openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048",
+                "-days", "3650", "-subj", "/CN=zivpn",
+                "-keyout", str(key), "-out", str(crt),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    if crt.exists():
+        os.chmod(crt, 0o644)
+    if key.exists():
+        os.chmod(key, 0o600)
+
+
+def _sync_zivpn_ufw(port: int, hop_start: int, hop_end: int, enable: bool) -> None:
+    try:
+        st = subprocess.check_output(["ufw", "status"], text=True, stderr=subprocess.DEVNULL, timeout=4)
+        if "Status: active" not in st:
+            return
+        rules = (f"{int(port)}/udp", f"{int(hop_start)}:{int(hop_end)}/udp")
+        for r in rules:
+            if enable:
+                subprocess.run(["ufw", "allow", r], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            else:
+                subprocess.run(["ufw", "--force", "delete", "allow", r], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except Exception:
+        pass
+
+
+def _apply_zivpn_firewall(cfg: dict) -> None:
+    enable = bool(cfg.get("enabled")) and ZIVPN_BIN.exists()
+    port = int(cfg.get("port") or 5667)
+    hop_start = int(cfg.get("hop_start") or 6000)
+    hop_end = int(cfg.get("hop_end") or 19999)
+    hop_spec = f"{hop_start}:{hop_end}"
+
+    for ipt in ("iptables", "ip6tables"):
+        if not shutil.which(ipt):
+            continue
+        # Remove any prior jumps referencing ZIVPN_CHAIN regardless of old port range
+        try:
+            nat_rules = subprocess.check_output([ipt, "-t", "nat", "-S", "PREROUTING"], text=True, stderr=subprocess.DEVNULL, timeout=4)
+            for ln in nat_rules.splitlines():
+                if f"-j {ZIVPN_CHAIN}" in ln and ln.startswith("-A PREROUTING "):
+                    del_args = ln[len("-A "):].split()
+                    subprocess.run([ipt, "-t", "nat", "-D"] + del_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+        except Exception:
+            pass
+
+        subprocess.run([ipt, "-t", "nat", "-F", ZIVPN_CHAIN], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+        subprocess.run([ipt, "-t", "nat", "-X", ZIVPN_CHAIN], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+
+        try:
+            in_rules = subprocess.check_output([ipt, "-S", "INPUT"], text=True, stderr=subprocess.DEVNULL, timeout=4)
+            for ln in in_rules.splitlines():
+                if ln.startswith("-A INPUT ") and "-p udp" in ln and ("--dport" in ln) and "-j ACCEPT" in ln:
+                    if f"--dport {port} " in ln or f"--dport {hop_spec} " in ln:
+                        del_args = ln[len("-A "):].split()
+                        subprocess.run([ipt, "-D"] + del_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+        except Exception:
+            pass
+
+        if enable:
+            subprocess.run([ipt, "-t", "nat", "-N", ZIVPN_CHAIN], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+            # Never hijack any other already-bound local UDP socket inside the hop range
+            subprocess.run(
+                [ipt, "-t", "nat", "-A", ZIVPN_CHAIN, "-m", "socket", "--nowildcard", "-j", "RETURN"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4,
+            )
+            subprocess.run(
+                [ipt, "-t", "nat", "-A", ZIVPN_CHAIN, "-j", "REDIRECT", "--to-ports", str(port)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4,
+            )
+            subprocess.run(
+                [
+                    ipt, "-t", "nat", "-I", "PREROUTING", "1",
+                    "-p", "udp", "--dport", hop_spec,
+                    "-m", "addrtype", "--dst-type", "LOCAL",
+                    "-m", "conntrack", "--ctstate", "NEW",
+                    "-j", ZIVPN_CHAIN,
+                ],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4,
+            )
+            for dp in (str(port), hop_spec):
+                subprocess.run(
+                    [ipt, "-I", "INPUT", "1", "-p", "udp", "--dport", dp, "-j", "ACCEPT"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4,
+                )
+
+    _sync_zivpn_ufw(port, hop_start, hop_end, enable)
+
+
+def sync_zivpn_config(conn: sqlite3.Connection, apply_service: bool = True, force_restart: bool = False) -> None:
+    cfg = get_zivpn_cfg(conn)
+    _ensure_zivpn_tls_certs()
+
+    today_s = dt.date.today().isoformat()
+    now_ts = int(time.time())
+    rows = conn.execute("SELECT password, expiry, trial_exp FROM zivpn_users WHERE status = 'active' ORDER BY rowid ASC").fetchall()
+    passwords: list[str] = []
+    seen_pw: set[str] = set()
+    for r in rows:
+        exp = str(r["expiry"] or "")
+        t_exp = int(r["trial_exp"] or 0)
+        if exp and exp < today_s:
+            continue
+        if t_exp > 0 and now_ts >= t_exp:
+            continue
+        pw = str(r["password"] or "")
+        if pw and pw not in seen_pw:
+            seen_pw.add(pw)
+            passwords.append(pw)
+
+    if len(passwords) == 0:
+        auth_passwords = list(_ZIVPN_DISABLED_SENTINEL)
+    elif len(passwords) == 1:
+        # Upstream udp-zivpn drops active handshakes when config has only 1 password entry
+        auth_passwords = [passwords[0], passwords[0]]
+    else:
+        auth_passwords = passwords
+
+    conf_obj = {
+        "listen": f":{int(cfg['port'])}",
+        "cert": str(ZIVPN_CONF_DIR / "server.crt"),
+        "key": str(ZIVPN_CONF_DIR / "server.key"),
+        "obfs": cfg["obfs"],
+        "auth": {
+            "mode": "passwords",
+            "config": auth_passwords,
+        },
+    }
+    new_txt = json.dumps(conf_obj, indent=2) + "\n"
+    old_txt = ZIVPN_CONF.read_text(encoding="utf-8") if ZIVPN_CONF.exists() else ""
+    changed = old_txt != new_txt
+    if changed:
+        tmp = ZIVPN_CONF_DIR / ".config.json.tmp"
+        tmp.write_text(new_txt, encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(ZIVPN_CONF)
+
+    if not apply_service:
+        return
+
+    _apply_zivpn_firewall(cfg)
+
+    if cfg["enabled"] and ZIVPN_BIN.exists():
+        subprocess.run(["systemctl", "enable", "alyan-zivpn"], stderr=subprocess.DEVNULL)
+        is_up = subprocess.run(["systemctl", "is-active", "--quiet", "alyan-zivpn"]).returncode == 0
+        if not is_up or changed or force_restart:
+            subprocess.run(["systemctl", "restart", "alyan-zivpn"], stderr=subprocess.DEVNULL)
+    else:
+        subprocess.run(["systemctl", "stop", "alyan-zivpn"], stderr=subprocess.DEVNULL)
+        subprocess.run(["systemctl", "disable", "alyan-zivpn"], stderr=subprocess.DEVNULL)
+
+
 def build_cfg_dict(conn: sqlite3.Connection) -> dict:
     os_name, kernel, cpu_model = detect_os_and_cpu()
     bot = json.loads(get_setting(conn, "bot_json", '{"enabled":false,"token":"","admin_id":"","alerts":true}'))
     sec = json.loads(get_setting(conn, "security_json", '{"twofa_enabled":false,"login_alerts":true,"master_hash":""}'))
     mtp = get_mtproto_cfg(conn)
     mtp["running"] = subprocess.run(["systemctl", "is-active", "--quiet", "alyan-mtproto"]).returncode == 0
+    ziv = get_zivpn_cfg(conn)
+    ziv["running"] = subprocess.run(["systemctl", "is-active", "--quiet", "alyan-zivpn"]).returncode == 0
+    ziv["installed"] = ZIVPN_BIN.exists()
     return {
         "domain": get_setting(conn, "domain", "localhost"),
         "panel_port": int(get_setting(conn, "panel_port", "8443")),
@@ -492,6 +741,7 @@ def build_cfg_dict(conn: sqlite3.Connection) -> dict:
         "banner_dynamic": get_setting(conn, "banner_dynamic", "1") != "0",
         "bot": bot,
         "mtproto": mtp,
+        "zivpn": ziv,
         "security": {
             "twofa_enabled": bool(sec.get("twofa_enabled", False)),
             "login_alerts": bool(sec.get("login_alerts", True)),
@@ -729,6 +979,7 @@ def render_all_configs(conn: sqlite3.Connection, reload_daemons: bool = False):
 
     sync_xray_config(conn, reload_service=reload_daemons)
     sync_mtproto_config(conn, apply_service=reload_daemons)
+    sync_zivpn_config(conn, apply_service=reload_daemons)
 
     if reload_daemons:
         subprocess.run(["systemctl", "daemon-reload"], stderr=subprocess.DEVNULL)
@@ -855,7 +1106,8 @@ def check_write_permission(conn: sqlite3.Connection, actor_info: dict, creating:
             c_ssh = conn.execute("SELECT COUNT(*) AS c FROM ssh_users WHERE owner = ?", (owner,)).fetchone()["c"]
             c_xry = conn.execute("SELECT COUNT(*) AS c FROM xray_users WHERE owner = ?", (owner,)).fetchone()["c"]
             c_mtp = conn.execute("SELECT COUNT(*) AS c FROM mtproto_users WHERE owner = ?", (owner,)).fetchone()["c"]
-            if (c_ssh + c_xry + c_mtp) >= max_acc:
+            c_ziv = conn.execute("SELECT COUNT(*) AS c FROM zivpn_users WHERE owner = ?", (owner,)).fetchone()["c"]
+            if (c_ssh + c_xry + c_mtp + c_ziv) >= max_acc:
                 raise PermissionError(f"Reseller quota reached ({max_acc} accounts maximum)")
 
 
@@ -1024,7 +1276,7 @@ def collect_services() -> list[dict]:
     return result
 
 
-def collect_listening_ports(panel_port: int = 8443, mtproto_port: int = 9443) -> list[dict]:
+def collect_listening_ports(panel_port: int = 8443, mtproto_port: int = 9443, zivpn_port: int = 5667) -> list[dict]:
     role_map = {
         22: "OpenSSH Direct",
         80: "HTTP · ACME · WS /alyan · Xray",
@@ -1033,6 +1285,7 @@ def collect_listening_ports(panel_port: int = 8443, mtproto_port: int = 9443) ->
         443: "TLS Multiplexer (SSH/WS/Xray)",
         panel_port: "Alyan Webpanel HTTPS",
         mtproto_port: "Telegram MTProto Proxy",
+        zivpn_port: "ZiVPN UDP Tunnel (Hop 6000-19999)",
         2095: "Alyan WS-Proxy (/alyan)",
         4443: "HAProxy TLS Offload",
         7700: "FastAPI Uvicorn Core",
@@ -1047,35 +1300,38 @@ def collect_listening_ports(panel_port: int = 8443, mtproto_port: int = 9443) ->
         20005: "Xray VLESS gRPC",
     }
     seen: dict[tuple[int, str], dict] = {}
-    try:
-        out = subprocess.check_output(["ss", "-tlnp"], text=True, stderr=subprocess.DEVNULL, timeout=4)
-        for ln in out.splitlines()[1:]:
-            cols = ln.split()
-            if len(cols) < 4:
-                continue
-            local_ep = cols[3]
-            if ":" not in local_ep:
-                continue
-            host_part, port_str = local_ep.rsplit(":", 1)
-            if not port_str.isdigit():
-                continue
-            port = int(port_str)
-            is_local = host_part.startswith("127.") or host_part in ("[::1]", "::1")
-            scope = "local" if is_local else "public"
-            addr = "127.0.0.1" if is_local else "0.0.0.0"
-            m_proc = re.search(r'users:\(\("([^"]+)"', ln)
-            proc = m_proc.group(1) if m_proc else "kernel"
-            key = (port, scope)
-            if key not in seen:
-                seen[key] = {
-                    "port": port,
-                    "addr": addr,
-                    "proc": proc,
-                    "scope": scope,
-                    "note": role_map.get(port, "System Listener"),
-                }
-    except Exception:
-        pass
+    for ss_flag in ("-tlnp", "-ulnp"):
+        try:
+            out = subprocess.check_output(["ss", ss_flag], text=True, stderr=subprocess.DEVNULL, timeout=4)
+            for ln in out.splitlines()[1:]:
+                cols = ln.split()
+                if len(cols) < 4:
+                    continue
+                local_ep = cols[3]
+                if ":" not in local_ep:
+                    continue
+                host_part, port_str = local_ep.rsplit(":", 1)
+                if not port_str.isdigit():
+                    continue
+                port = int(port_str)
+                is_local = host_part.startswith("127.") or host_part in ("[::1]", "::1")
+                if ss_flag == "-ulnp" and is_local:
+                    continue
+                scope = "local" if is_local else "public"
+                addr = "127.0.0.1" if is_local else "0.0.0.0"
+                m_proc = re.search(r'users:\(\("([^"]+)"', ln)
+                proc = m_proc.group(1) if m_proc else "kernel"
+                key = (port, scope)
+                if key not in seen:
+                    seen[key] = {
+                        "port": port,
+                        "addr": addr,
+                        "proc": proc,
+                        "scope": scope,
+                        "note": role_map.get(port, "UDP Listener" if ss_flag == "-ulnp" else "System Listener"),
+                    }
+        except Exception:
+            pass
     return sorted(seen.values(), key=lambda x: (0 if x["scope"] == "public" else 1, x["port"]))
 
 
@@ -1110,6 +1366,9 @@ def build_overview_payload(conn: sqlite3.Connection, actor_info: dict) -> dict:
         if r["status"] == "active"
     )
 
+    ziv_rows = [r for r in conn.execute("SELECT id, owner, status FROM zivpn_users").fetchall() if can_access_owner(actor_info, r["owner"])]
+    ziv_online = int(snap.get("zivpn_online", 0)) if ziv_rows else 0
+
     cpu_pct = int(snap.get("cpu_pct", inst["cpu_pct"]))
     ram_pct = int(snap.get("ram_pct", inst["ram_pct"]))
     hist = snap.get("hist") or {
@@ -1142,6 +1401,8 @@ def build_overview_payload(conn: sqlite3.Connection, actor_info: dict) -> dict:
         "xray_online": xray_online,
         "mtproto_total": len(mtp_rows),
         "mtproto_online": mtp_online,
+        "zivpn_total": len(ziv_rows),
+        "zivpn_online": ziv_online,
         "services": svcs,
         "cfg": cfg,
         "hist": hist,
@@ -1184,6 +1445,10 @@ def service_action(conn: sqlite3.Connection, actor_info: dict, svc_id: str, acti
         if mtp_cfg.get("enabled"):
             sync_mtproto_config(conn, apply_service=False)
             stack.append("alyan-mtproto")
+        ziv_cfg = get_zivpn_cfg(conn)
+        if ziv_cfg.get("enabled") and ZIVPN_BIN.exists():
+            sync_zivpn_config(conn, apply_service=False)
+            stack.append("alyan-zivpn")
         for s in stack:
             subprocess.run(["systemctl", "restart", s], stderr=subprocess.DEVNULL)
         add_audit(conn, actor_info["username"], "svc_restart_all", "Full tunneling stack restarted", ip)
@@ -1212,6 +1477,24 @@ def service_action(conn: sqlite3.Connection, actor_info: dict, svc_id: str, acti
             set_setting(conn, "mtproto_json", json.dumps(mtp_cfg))
             conn.commit()
             sync_mtproto_config(conn, apply_service=True)
+        add_audit(conn, actor_info["username"], f"svc_{action}", svc_id, ip)
+        conn.commit()
+        return {"ok": True, "services": collect_services(), "cfg": build_cfg_dict(conn)}
+
+    if svc_id == "alyan-zivpn":
+        ziv_cfg = get_zivpn_cfg(conn)
+        if action in ("start", "restart"):
+            if not ZIVPN_BIN.exists():
+                raise RuntimeError("ZiVPN core binary (/usr/local/bin/zivpn) is not installed yet; run alyan-update")
+            ziv_cfg["enabled"] = True
+            set_setting(conn, "zivpn_json", json.dumps(ziv_cfg))
+            conn.commit()
+            sync_zivpn_config(conn, apply_service=True, force_restart=(action == "restart"))
+        elif action == "stop":
+            ziv_cfg["enabled"] = False
+            set_setting(conn, "zivpn_json", json.dumps(ziv_cfg))
+            conn.commit()
+            sync_zivpn_config(conn, apply_service=True)
         add_audit(conn, actor_info["username"], f"svc_{action}", svc_id, ip)
         conn.commit()
         return {"ok": True, "services": collect_services(), "cfg": build_cfg_dict(conn)}
@@ -1769,6 +2052,160 @@ def mtproto_del(conn: sqlite3.Connection, actor_info: dict, mtp_id: str, ip: str
     return {"ok": True}
 
 
+# ─── ZiVPN UDP Tunnel Account Management ──────────────────────────────────────
+def resolve_zivpn_public_host(conn: sqlite3.Connection, ziv_cfg: dict | None = None) -> str:
+    zcfg = ziv_cfg if isinstance(ziv_cfg, dict) else get_zivpn_cfg(conn)
+    ph = str(zcfg.get("public_host") or "").strip().lower()
+    if ph and _is_valid_host_or_ip(ph):
+        return ph
+    dom = get_setting(conn, "domain", "").strip().lower()
+    if dom and dom != "localhost":
+        return dom
+    return get_setting(conn, "ip", "127.0.0.1")
+
+
+def format_zivpn_row(row: sqlite3.Row, proxy_host: str, ziv_cfg: dict, is_viewer: bool = False) -> dict:
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "password": "••••••••" if is_viewer else row["password"],
+        "expiry": row["expiry"],
+        "status": row["status"],
+        "owner": row["owner"],
+        "created": row["created"],
+        "sub_token": "" if is_viewer else (row["sub_token"] if "sub_token" in row.keys() else ""),
+        "trial_exp": int(row["trial_exp"]) if "trial_exp" in row.keys() and row["trial_exp"] else 0,
+        "host": proxy_host,
+        "port": int(ziv_cfg.get("port") or 5667),
+        "hop_range": f"{int(ziv_cfg.get('hop_start') or 6000)}-{int(ziv_cfg.get('hop_end') or 19999)}",
+        "obfs": str(ziv_cfg.get("obfs") or "zivpn"),
+    }
+
+
+def zivpn_list(conn: sqlite3.Connection, actor_info: dict) -> dict:
+    is_viewer = actor_info.get("role") == "viewer"
+    cfg = build_cfg_dict(conn)
+    ziv_cfg = cfg["zivpn"]
+    proxy_host = resolve_zivpn_public_host(conn, ziv_cfg)
+    rows = conn.execute("SELECT * FROM zivpn_users ORDER BY rowid DESC").fetchall()
+    items = [
+        format_zivpn_row(r, proxy_host, ziv_cfg, is_viewer)
+        for r in rows
+        if can_access_owner(actor_info, r["owner"])
+    ]
+    return {"items": items, "cfg": cfg}
+
+
+def zivpn_add(
+    conn: sqlite3.Connection,
+    actor_info: dict,
+    username: str,
+    password: str = "",
+    days: int = 30,
+    ip: str = "local",
+    trial_minutes: int = 0,
+) -> dict:
+    check_write_permission(conn, actor_info, creating=True)
+    u = validate_username(username)
+    if conn.execute("SELECT 1 FROM zivpn_users WHERE LOWER(username) = LOWER(?)", (u,)).fetchone():
+        raise ValueError(f"ZiVPN user '{u}' already exists")
+
+    pw = clean_zivpn_password(password)
+    if conn.execute("SELECT 1 FROM zivpn_users WHERE password = ?", (pw,)).fetchone():
+        raise ValueError("ZiVPN password already assigned to another account")
+
+    t_mins = max(0, int(trial_minutes or 0))
+    if t_mins > 0:
+        trial_exp = int(time.time()) + (t_mins * 60)
+        exp_date = dt.datetime.fromtimestamp(trial_exp).date().isoformat()
+    else:
+        trial_exp = 0
+        exp_date = (dt.date.today() + dt.timedelta(days=max(1, int(days)))).isoformat()
+
+    ziv_id = f"ziv_{secrets.token_hex(6)}"
+    today = dt.date.today().isoformat()
+    owner = actor_info["username"]
+    sub_tok = new_sub_token(conn)
+    conn.execute(
+        """
+        INSERT INTO zivpn_users (id, username, password, expiry, status, owner, created, sub_token, trial_exp)
+        VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)
+        """,
+        (ziv_id, u, pw, exp_date, owner, today, sub_tok, trial_exp),
+    )
+    audit_msg = f"user={u} trial={t_mins}m" if t_mins > 0 else f"user={u}"
+    add_audit(conn, owner, "zivpn_trial" if t_mins > 0 else "zivpn_create", audit_msg, ip)
+    conn.commit()
+    sync_zivpn_config(conn, apply_service=True)
+
+    row = conn.execute("SELECT * FROM zivpn_users WHERE id = ?", (ziv_id,)).fetchone()
+    cfg = build_cfg_dict(conn)
+    proxy_host = resolve_zivpn_public_host(conn, cfg["zivpn"])
+    return {"item": format_zivpn_row(row, proxy_host, cfg["zivpn"]), "cfg": cfg}
+
+
+def zivpn_edit(conn: sqlite3.Connection, actor_info: dict, ziv_id: str, payload: dict, ip: str = "local") -> dict:
+    check_write_permission(conn, actor_info, creating=False)
+    row = conn.execute("SELECT * FROM zivpn_users WHERE id = ?", (ziv_id,)).fetchone()
+    if not row:
+        raise ValueError("ZiVPN user not found")
+    if not can_access_owner(actor_info, row["owner"]):
+        raise PermissionError("Access denied to this ZiVPN user")
+
+    new_u = validate_username(payload["username"]) if payload.get("username") else row["username"]
+    if new_u.lower() != row["username"].lower():
+        if conn.execute("SELECT 1 FROM zivpn_users WHERE LOWER(username) = LOWER(?) AND id != ?", (new_u, ziv_id)).fetchone():
+            raise ValueError(f"ZiVPN user '{new_u}' already exists")
+
+    new_pw = row["password"]
+    if payload.get("password"):
+        new_pw = clean_zivpn_password(str(payload["password"]))
+    if new_pw != row["password"]:
+        if conn.execute("SELECT 1 FROM zivpn_users WHERE password = ? AND id != ?", (new_pw, ziv_id)).fetchone():
+            raise ValueError("ZiVPN password already assigned to another account")
+
+    expiry = row["expiry"]
+    trial_exp = int(row["trial_exp"] or 0)
+    if payload.get("days") not in (None, ""):
+        expiry = (dt.date.today() + dt.timedelta(days=max(1, int(float(payload["days"]))))).isoformat()
+        trial_exp = 0
+
+    status = payload["status"] if payload.get("status") in ("active", "disabled") else row["status"]
+    conn.execute(
+        """
+        UPDATE zivpn_users
+           SET username = ?, password = ?, expiry = ?, status = ?, trial_exp = ?
+         WHERE id = ?
+        """,
+        (new_u, new_pw, expiry, status, trial_exp, ziv_id),
+    )
+    act_tag = f"zivpn_{status}" if payload.get("status") else "zivpn_edit"
+    add_audit(conn, actor_info["username"], act_tag, f"user={new_u}", ip)
+    conn.commit()
+    sync_zivpn_config(conn, apply_service=True)
+
+    updated = conn.execute("SELECT * FROM zivpn_users WHERE id = ?", (ziv_id,)).fetchone()
+    cfg = build_cfg_dict(conn)
+    proxy_host = resolve_zivpn_public_host(conn, cfg["zivpn"])
+    return {"item": format_zivpn_row(updated, proxy_host, cfg["zivpn"]), "cfg": cfg}
+
+
+def zivpn_del(conn: sqlite3.Connection, actor_info: dict, ziv_id: str, ip: str = "local") -> dict:
+    check_write_permission(conn, actor_info, creating=False)
+    row = conn.execute("SELECT * FROM zivpn_users WHERE id = ?", (ziv_id,)).fetchone()
+    if not row:
+        raise ValueError("ZiVPN user not found")
+    if not can_access_owner(actor_info, row["owner"]):
+        raise PermissionError("Access denied to this ZiVPN user")
+
+    conn.execute("DELETE FROM zivpn_users WHERE id = ?", (ziv_id,))
+    conn.execute("DELETE FROM support_messages WHERE thread_id = ?", (f"zivpn:{ziv_id}",))
+    add_audit(conn, actor_info["username"], "zivpn_delete", f"user={row['username']}", ip)
+    conn.commit()
+    sync_zivpn_config(conn, apply_service=True)
+    return {"ok": True}
+
+
 # ─── System Settings, Bot, Wire-Speed Stack Repair & Init ────────────────────
 RESERVED_INTERNAL_PORTS = {22, 80, 109, 143, 443, 2095, 4443, 7700, 8880, 8884, 9785, 10085, 20001, 20002, 20003, 20004, 20005}
 
@@ -1829,6 +2266,7 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
                 conn.execute("UPDATE ssh_users SET owner = ? WHERE owner = ?", (new_u, target_admin))
                 conn.execute("UPDATE xray_users SET owner = ? WHERE owner = ?", (new_u, target_admin))
                 conn.execute("UPDATE mtproto_users SET owner = ? WHERE owner = ?", (new_u, target_admin))
+                conn.execute("UPDATE zivpn_users SET owner = ? WHERE owner = ?", (new_u, target_admin))
                 conn.execute("UPDATE audit_log SET actor = ? WHERE actor = ?", (new_u, target_admin))
                 add_audit(conn, uname, "username_change", f"old={target_admin} new={new_u}", ip)
                 actual_user = new_u
@@ -1847,7 +2285,7 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
             add_audit(conn, uname, "password_change", f"user={actual_user}", ip)
 
     # Global server mutations require Super Admin
-    server_keys = {"domain", "panel_port", "ssl_renew", "banner", "banner_static", "banner_dynamic", "banner_dynamic_users", "bot", "mtproto", "security", "maint"}
+    server_keys = {"domain", "panel_port", "ssl_renew", "banner", "banner_static", "banner_dynamic", "banner_dynamic_users", "bot", "mtproto", "zivpn", "security", "maint"}
     if any(k in payload for k in server_keys) and not is_super:
         raise PermissionError("Only Super Admins may modify global server settings")
 
@@ -1971,6 +2409,31 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
         conn.commit()
         sync_mtproto_config(conn, apply_service=True, force_restart=bool(m_in.get("restart")))
         add_audit(conn, uname, "mtproto_config", f"enabled={mtp['enabled']} port={mtp['port']} tls={mtp['tls']}", ip)
+
+    if isinstance(payload.get("zivpn"), dict):
+        z_in = payload["zivpn"]
+        ziv = get_zivpn_cfg(conn)
+        if "enabled" in z_in:
+            want_on = bool(z_in["enabled"])
+            if want_on and not ZIVPN_BIN.exists():
+                raise RuntimeError("ZiVPN core binary (/usr/local/bin/zivpn) is not installed yet; run alyan-update")
+            ziv["enabled"] = want_on
+        if "obfs" in z_in and z_in["obfs"] is not None:
+            ob = str(z_in["obfs"]).strip() or "zivpn"
+            if not SAFE_ZIVPN_PW_RE.match(ob):
+                raise ValueError("OBFS password must be 1-64 printable ASCII characters without spaces")
+            ziv["obfs"] = ob
+        if "public_host" in z_in and z_in["public_host"] is not None:
+            ph = str(z_in["public_host"]).strip().lower().rstrip(".")
+            if ph.startswith(("http://", "https://")):
+                ph = ph.split("://", 1)[1].split("/", 1)[0]
+            if ph and not _is_valid_host_or_ip(ph):
+                raise ValueError("ZiVPN host must be a valid domain or IPv4 address (or blank)")
+            ziv["public_host"] = ph
+        set_setting(conn, "zivpn_json", json.dumps(ziv))
+        conn.commit()
+        sync_zivpn_config(conn, apply_service=True, force_restart=bool(z_in.get("restart")))
+        add_audit(conn, uname, "zivpn_config", f"enabled={ziv['enabled']} port={ziv['port']}", ip)
 
     if isinstance(payload.get("security"), dict):
         sec_in = payload["security"]
@@ -2349,8 +2812,9 @@ def build_xray_links_for_row(row: sqlite3.Row, domain: str) -> list[dict]:
 
 
 def _eval_sub_validity(row: sqlite3.Row, today_d: dt.date, today_s: str) -> tuple[bool, str, int, int, int]:
-    used_b = int(row["used_bytes"])
-    gb_lim = float(row["gb_limit"])
+    keys = row.keys()
+    used_b = int(row["used_bytes"]) if "used_bytes" in keys and row["used_bytes"] is not None else 0
+    gb_lim = float(row["gb_limit"]) if "gb_limit" in keys and row["gb_limit"] is not None else 0.0
     exp_s = row["expiry"]
     trial_exp = int(row["trial_exp"]) if "trial_exp" in row.keys() and row["trial_exp"] else 0
     now_ts = int(time.time())
@@ -2478,6 +2942,37 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
             "links": build_mtproto_links_for_row(mrow, proxy_host, mtp_cfg) if is_active else [],
         }
 
+    zrow = conn.execute("SELECT * FROM zivpn_users WHERE sub_token = ?", (tok,)).fetchone()
+    if zrow:
+        is_active, reason, exp_ts, days_left, trial_exp = _eval_sub_validity(zrow, today_d, today_s)
+        ziv_cfg = get_zivpn_cfg(conn)
+        proxy_host = resolve_zivpn_public_host(conn, ziv_cfg)
+        return {
+            "kind": "zivpn",
+            "live_key": zrow["id"],
+            "username": zrow["username"],
+            "proto": "ZIVPN",
+            "active": is_active,
+            "reason": reason,
+            "online": 0,
+            "ip_limit": 0,
+            "used_bytes": 0,
+            "gb_limit": 0.0,
+            "expiry": zrow["expiry"],
+            "expire_ts": exp_ts,
+            "trial_exp": trial_exp,
+            "days_left": days_left,
+            "domain": domain,
+            "server_ip": proxy_host,
+            "zivpn_port": int(ziv_cfg.get("port") or 5667),
+            "zivpn_hop": f"{int(ziv_cfg.get('hop_start') or 6000)}-{int(ziv_cfg.get('hop_end') or 19999)}",
+            "zivpn_obfs": str(ziv_cfg.get("obfs") or "zivpn"),
+            "password": zrow["password"] if is_active else "",
+            "location": location,
+            "sub_url": f"https://{domain}/sub/{tok}",
+            "links": [],
+        }
+
     raise LookupError("Subscription link not found")
 
 
@@ -2495,6 +2990,9 @@ def _resolve_sub_chat_account(conn: sqlite3.Connection, token: str) -> tuple[str
     mrow = conn.execute("SELECT id, username, owner FROM mtproto_users WHERE sub_token = ?", (tok,)).fetchone()
     if mrow:
         return f"mtproto:{mrow['id']}", "MTPROTO", mrow["username"], mrow["owner"]
+    zrow = conn.execute("SELECT id, username, owner FROM zivpn_users WHERE sub_token = ?", (tok,)).fetchone()
+    if zrow:
+        return f"zivpn:{zrow['id']}", "ZIVPN", zrow["username"], zrow["owner"]
     raise LookupError("Subscription link not found")
 
 
@@ -2518,6 +3016,10 @@ def _resolve_thread_meta(conn: sqlite3.Connection, thread_id: str) -> tuple[str,
         mrow = conn.execute("SELECT username, owner FROM mtproto_users WHERE id = ?", (tid[8:],)).fetchone()
         if mrow:
             return "MTPROTO", mrow["username"], mrow["owner"]
+    elif tid.startswith("zivpn:"):
+        zrow = conn.execute("SELECT username, owner FROM zivpn_users WHERE id = ?", (tid[6:],)).fetchone()
+        if zrow:
+            return "ZIVPN", zrow["username"], zrow["owner"]
     raise LookupError("Support thread not found")
 
 
@@ -2754,6 +3256,21 @@ def main():
     p_mdel = sub.add_parser("mtproto-del")
     p_mdel.add_argument("--id", required=True)
 
+    sub.add_parser("zivpn-sync")
+    sub.add_parser("zivpn-list")
+    p_zadd = sub.add_parser("zivpn-add")
+    p_zadd.add_argument("--username", required=True)
+    p_zadd.add_argument("--password", default="")
+    p_zadd.add_argument("--days", type=int, default=30)
+    p_zadd.add_argument("--trial-minutes", type=int, default=0)
+
+    p_zedit = sub.add_parser("zivpn-edit")
+    p_zedit.add_argument("--id", required=True)
+    p_zedit.add_argument("--json", required=True)
+
+    p_zdel = sub.add_parser("zivpn-del")
+    p_zdel.add_argument("--id", required=True)
+
     p_set = sub.add_parser("settings")
     p_set.add_argument("--json", required=True)
 
@@ -2835,8 +3352,9 @@ def main():
         elif args.cmd == "engine":
             prt = int(get_setting(conn, "panel_port", "8443"))
             m_prt = int(get_mtproto_cfg(conn).get("port") or 9443)
+            z_prt = int(get_zivpn_cfg(conn).get("port") or 5667)
             is_viewer = actor_info.get("role") == "viewer"
-            out = {"services": collect_services(), "ports": [] if is_viewer else collect_listening_ports(prt, m_prt)}
+            out = {"services": collect_services(), "ports": [] if is_viewer else collect_listening_ports(prt, m_prt, z_prt)}
         elif args.cmd == "tg-test":
             out = send_telegram_test(conn)
         elif args.cmd == "bot-config":
@@ -2873,6 +3391,17 @@ def main():
             out = mtproto_edit(conn, actor_info, args.id, json.loads(args.json), ip=cip)
         elif args.cmd == "mtproto-del":
             out = mtproto_del(conn, actor_info, args.id, ip=cip)
+        elif args.cmd == "zivpn-sync":
+            sync_zivpn_config(conn, apply_service=True)
+            out = {"ok": True}
+        elif args.cmd == "zivpn-list":
+            out = zivpn_list(conn, actor_info)
+        elif args.cmd == "zivpn-add":
+            out = zivpn_add(conn, actor_info, args.username, args.password, args.days, ip=cip, trial_minutes=args.trial_minutes)
+        elif args.cmd == "zivpn-edit":
+            out = zivpn_edit(conn, actor_info, args.id, json.loads(args.json), ip=cip)
+        elif args.cmd == "zivpn-del":
+            out = zivpn_del(conn, actor_info, args.id, ip=cip)
         elif args.cmd == "settings":
             out = apply_settings(conn, actor_info, json.loads(args.json), ip=cip)
         elif args.cmd == "admin-login":

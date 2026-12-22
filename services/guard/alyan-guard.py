@@ -42,6 +42,7 @@ MANAGED_SERVICES = [
     ("alyan-guard",   "Alyan Guard",          "GB Quota · Expiry · IP Enforcer"),
     ("alyan-bot",     "Telegram Bot",         "Full User & Server Control"),
     ("alyan-mtproto", "Telegram MTProxy",     "Fake-TLS MTProto Proxy"),
+    ("alyan-zivpn",   "ZiVPN UDP Engine",     "UDP 5667 · Hop 6000-19999"),
     ("alyan-panel",   "Alyan Webpanel",       "FastAPI Command Deck"),
 ]
 
@@ -1012,6 +1013,58 @@ def enforce_cycle():
             if mtp_resync_needed:
                 subprocess.run(["/usr/local/bin/alyan-ctl", "--actor", "cli", "mtproto-sync"], stderr=subprocess.DEVNULL)
 
+        # 4. Scan ZiVPN UDP Accounts (Expiry & Trial Enforcement + Live UDP Peers)
+        ziv_cfg = {}
+        try:
+            ziv_cfg = json.loads(settings_rows.get("zivpn_json", "{}") or "{}")
+        except Exception:
+            ziv_cfg = {}
+        ziv_enabled = bool(ziv_cfg.get("enabled", False))
+        ziv_port = int(ziv_cfg.get("port") or 5667)
+        ziv_resync_needed = False
+        ziv_online_cnt = 0
+        ziv_rows = conn.execute("SELECT * FROM zivpn_users").fetchall() if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='zivpn_users'"
+        ).fetchone() else []
+        if ziv_rows:
+            now_wall_z = int(time.time())
+            for zr in ziv_rows:
+                zid = zr["id"]
+                zuname = zr["username"]
+                z_trial_exp = int(zr["trial_exp"] or 0) if "trial_exp" in zr.keys() else 0
+                if z_trial_exp > 0 and now_wall_z >= z_trial_exp:
+                    conn.execute("DELETE FROM zivpn_users WHERE id = ?", (zid,))
+                    conn.execute(
+                        "INSERT INTO audit_log (created_at, actor, action, detail, ip) VALUES (?, 'alyan-guard', 'zivpn_trial_del', ?, 'local')",
+                        (dt.datetime.now().strftime("%H:%M:%S"), f"Trial ZiVPN `{zuname}` expired & auto-deleted"),
+                    )
+                    ziv_resync_needed = True
+                    continue
+                if zr["status"] != "active":
+                    continue
+                if zr["expiry"] and zr["expiry"] < today:
+                    z_reason = f"ZiVPN user `{zuname}` expired ({zr['expiry']})"
+                    conn.execute("UPDATE zivpn_users SET status = 'disabled' WHERE id = ?", (zid,))
+                    conn.execute(
+                        "INSERT INTO audit_log (created_at, actor, action, detail, ip) VALUES (?, 'alyan-guard', 'zivpn_disable', ?, 'local')",
+                        (dt.datetime.now().strftime("%H:%M:%S"), z_reason),
+                    )
+                    ziv_resync_needed = True
+                    send_telegram_alert(bot_cfg, z_reason)
+
+            if ziv_resync_needed:
+                subprocess.run(["/usr/local/bin/alyan-ctl", "--actor", "cli", "zivpn-sync"], stderr=subprocess.DEVNULL)
+
+            if ziv_enabled:
+                try:
+                    ss_out = subprocess.check_output(
+                        ["ss", "-H", "-un", "state", "established", f"sport = :{ziv_port}"],
+                        text=True, stderr=subprocess.DEVNULL, timeout=2,
+                    )
+                    ziv_online_cnt = len([ln for ln in ss_out.splitlines() if ln.strip()])
+                except Exception:
+                    ziv_online_cnt = 0
+
         conn.commit()
         if CYCLE_TICK == 1 or (CYCLE_TICK % 20 == 0):
             try:
@@ -1065,6 +1118,7 @@ def enforce_cycle():
         "ssh_live": ssh_live,
         "xray_live": xray_live,
         "mtproto_live": mtp_live,
+        "zivpn_online": ziv_online_cnt,
     }
     tmp = LIVE_OUT.with_suffix(".tmp")
     tmp.write_text(json.dumps(snapshot), encoding="utf-8")

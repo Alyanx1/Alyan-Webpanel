@@ -506,6 +506,46 @@
                   </div>`).join('')}
               </div>
             </section>`;
+        } else if (d.kind === 'zivpn') {
+          lowerHtml = `
+            <section class="card sec-card">
+              <div class="sec-head">
+                <div>
+                  <div class="sec-title">ZIVPN SUBSCRIPTION LINK</div>
+                  <div class="sec-sub">Bookmark this page to check expiry or open support chat</div>
+                </div>
+                <button type="button" class="btn-ghost" id="btnSubQr">QR Code</button>
+              </div>
+              <div class="sub-url-box">
+                <code>${esc(cleanSubUrl)}</code>
+                <button type="button" class="btn-flame" id="btnCopySub">${COPY_SVG}<span>Copy</span></button>
+              </div>
+            </section>
+
+            <section class="card sec-card">
+              <div class="sec-head">
+                <span class="sec-title">ZIVPN UDP CREDENTIALS</span>
+                <button type="button" class="btn-flame" id="btnCopyAllZiv">Copy Ticket</button>
+              </div>
+              <div class="cred-grid">
+                <div class="cred-box">
+                  <div><div class="cred-lbl">Host / IP</div><div class="cred-val">${esc(d.server_ip || d.domain)}</div></div>
+                  <button type="button" class="btn-ghost" id="btnCpZHost">Copy</button>
+                </div>
+                <div class="cred-box">
+                  <div><div class="cred-lbl">UDP Port / Hop</div><div class="cred-val">${esc(d.zivpn_port || 5667)} · ${esc(d.zivpn_hop || '6000-19999')}</div></div>
+                  <button type="button" class="btn-ghost" id="btnCpZPort">Copy</button>
+                </div>
+                <div class="cred-box">
+                  <div><div class="cred-lbl">OBFS Password</div><div class="cred-val">${esc(d.zivpn_obfs || 'zivpn')}</div></div>
+                  <button type="button" class="btn-ghost" id="btnCpZObfs">Copy</button>
+                </div>
+                <div class="cred-box">
+                  <div><div class="cred-lbl">Account Password</div><div class="cred-val">${esc(d.password)}</div></div>
+                  <button type="button" class="btn-ghost" id="btnCpZPass">Copy</button>
+                </div>
+              </div>
+            </section>`;
         } else {
           lowerHtml = `
             <section class="card sec-card">
@@ -604,6 +644,21 @@
           root.querySelectorAll('[data-lcp]').forEach(b => {
             b.onclick = () => { const l = links[+b.dataset.lcp]; if (l) copyText(l.uri, `${l.name} copied`); };
           });
+        } else if (isAct && d.kind === 'zivpn') {
+          const zHost = d.server_ip || d.domain;
+          const zPort = d.zivpn_port || 5667;
+          const zHop = d.zivpn_hop || '6000-19999';
+          const zObfs = d.zivpn_obfs || 'zivpn';
+          const fullTxt = `Host: ${zHost}\nUDP Port: ${zPort} (Hop ${zHop})\nOBFS: ${zObfs}\nPassword: ${d.password}\nExpiry: ${d.expiry}\nSub: ${cleanSubUrl}`;
+          const subQr = document.getElementById('btnSubQr');
+          if (subQr) subQr.onclick = () => openQr(`ZiVPN QR · ${d.username}`, cleanSubUrl);
+          const cpSub = document.getElementById('btnCopySub');
+          if (cpSub) cpSub.onclick = () => copyText(cleanSubUrl, 'Subscription link copied');
+          document.getElementById('btnCopyAllZiv').onclick = () => copyText(fullTxt, 'ZiVPN ticket copied');
+          document.getElementById('btnCpZHost').onclick = () => copyText(String(zHost), 'Host copied');
+          document.getElementById('btnCpZPort').onclick = () => copyText(String(zPort), 'UDP Port copied');
+          document.getElementById('btnCpZObfs').onclick = () => copyText(String(zObfs), 'OBFS copied');
+          document.getElementById('btnCpZPass').onclick = () => copyText(String(d.password || ''), 'Password copied');
         } else if (isAct && d.kind === 'ssh') {
           const fullTxt = `Host: ${d.domain}\nUsername: ${d.username}\nPayload: ${d.payload}`;
           document.getElementById('btnCopyAllSsh').onclick = () => copyText(fullTxt, 'SSH details copied');

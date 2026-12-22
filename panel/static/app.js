@@ -92,6 +92,13 @@
       <circle class="cd-1" cx="8.6" cy="11.6" r="1.15" fill="currentColor" stroke="none"/>
       <circle class="cd-2" cx="12" cy="11.6" r="1.15" fill="currentColor" stroke="none"/>
       <circle class="cd-3" cx="15.4" cy="11.6" r="1.15" fill="currentColor" stroke="none"/>
+    </svg>`,
+
+    // 11. ZiVPN UDP: High-speed UDP pulse rings & tunnel core
+    zivpn: `<svg viewBox="0 0 24 24" class="ico-zivpn" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4.8 18.2A9.5 9.5 0 0 1 4.8 5.8M19.2 5.8a9.5 9.5 0 0 1 0 12.4"/>
+      <path d="M8.1 15.2a5.2 5.2 0 0 1 0-6.4M15.9 8.8a5.2 5.2 0 0 1 0 6.4"/>
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
     </svg>`
   };
 
@@ -108,6 +115,7 @@
     send: NAV_ICONS.telegram,
     list: NAV_ICONS.list,
     chat: NAV_ICONS.chat,
+    zivpn: NAV_ICONS.zivpn,
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 5v14M5 12h14"/></svg>',
     copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
@@ -1030,7 +1038,7 @@
 
   /* ─── UI Shell & Helpers ─── */
   const STATE = {
-    bay: 'core', me: null, cfg: null, searchSsh: '', searchXray: '', searchMtp: '', searchAudit: '',
+    bay: 'core', me: null, cfg: null, searchSsh: '', searchXray: '', searchMtp: '', searchZivpn: '', searchAudit: '',
     xrayProto: 'vless', timer: null, navToken: 0, navAbort: null,
     isAlive: (tok, bay) => tok === STATE.navToken && bay === STATE.bay
   };
@@ -1229,6 +1237,7 @@
       core: renderCore,
       tunnels: renderTunnels,
       xray: renderXray,
+      zivpn: renderZivpn,
       engine: renderEngine,
       telemetry: renderTelemetry,
       forge: renderForge,
@@ -2081,7 +2090,7 @@
             <div>
               ${services.map(s => `
                 <div class="svc ${s.status === 'running' ? 'on' : ''}">
-                  <div class="svc-ic">${ic(s.id.includes('xray') ? 'bolt' : s.id.includes('bot') ? 'send' : s.id.includes('mtproto') ? 'shield' : 'engine')}</div>
+                  <div class="svc-ic">${ic(s.id.includes('xray') ? 'bolt' : s.id.includes('bot') ? 'send' : s.id.includes('mtproto') ? 'shield' : s.id.includes('zivpn') ? 'zivpn' : 'engine')}</div>
                   <div>
                     <div class="svc-n">${esc(s.name)} <span class="pill ${s.status === 'running' ? 'lit' : 'fire'}">${esc(s.status)}</span></div>
                     <div class="svc-m"><span>${esc(s.desc)}</span><span>mem ${esc(s.mem)}</span><span>up ${esc(s.uptime)}</span></div>
@@ -3270,6 +3279,347 @@
     }, 3000);
   }
 
+  /* ═════════════════════ 7B. ZIVPN UDP (High-Speed UDP Tunnel) ═════════════════════ */
+  function buildZivpnTicketText(u, zivCfg, cfg) {
+    const host = (u && u.host) || (zivCfg && zivCfg.public_host) || (cfg && cfg.domain && cfg.domain !== 'localhost' ? cfg.domain : (cfg && cfg.ip)) || 'localhost';
+    const port = (u && u.port) || (zivCfg && zivCfg.port) || 5667;
+    const hop = (u && u.hop_range) || ((zivCfg && zivCfg.hop_start && zivCfg.hop_end) ? `${zivCfg.hop_start}-${zivCfg.hop_end}` : '6000-19999');
+    const obfs = (u && u.obfs) || (zivCfg && zivCfg.obfs) || 'zivpn';
+    const subUrl = subUrlFor(u);
+    const lines = [
+      '=== ALYAN ZIVPN UDP ===',
+      `User      : ${u.username}`,
+      `Host / IP : ${host}`,
+      `UDP Port  : ${port}`,
+      `Port Hop  : ${hop}`,
+      `OBFS Pass : ${obfs}`,
+      `Password  : ${u.password}`,
+      `Expiry    : ${u.expiry}`
+    ];
+    if (subUrl) lines.push(`Sub Link  : ${subUrl}`);
+    return lines.join('\n');
+  }
+
+  function showZivpnTicket(u, zivCfg = null) {
+    const ziv = zivCfg || (STATE.cfg && STATE.cfg.zivpn) || {};
+    const txt = buildZivpnTicketText(u, ziv, STATE.cfg || {});
+    const host = u.host || ziv.public_host || (STATE.cfg && (STATE.cfg.domain !== 'localhost' ? STATE.cfg.domain : STATE.cfg.ip)) || 'localhost';
+    const port = u.port || ziv.port || 5667;
+    const hop = u.hop_range || `${ziv.hop_start || 6000}-${ziv.hop_end || 19999}`;
+    const obfs = u.obfs || ziv.obfs || 'zivpn';
+    const subUrl = subUrlFor(u);
+    openSheet(`ZiVPN Config · ${u.username}`, 'ZIVPN UDP TICKET', `
+      <div class="stack">
+        <div class="kv-grid">
+          <div class="kv"><span>Host / IP</span><b>${esc(host)}</b></div>
+          <div class="kv"><span>UDP Port</span><b>${esc(port)} (Hop ${esc(hop)})</b></div>
+          <div class="kv"><span>OBFS Password</span><b><code>${esc(obfs)}</code></b></div>
+          <div class="kv"><span>Account Password</span><b><code>${esc(u.password)}</code></b></div>
+        </div>
+        ${subUrl ? `
+        <div class="link-row" style="grid-template-columns:1fr auto">
+          <div style="min-width:0"><span>PORTAL LINK</span><code>${esc(subUrl)}</code></div>
+          <button type="button" class="icon-btn sm" title="Copy Subscription Link" id="zivCpSub">${ic('copy')}</button>
+        </div>` : ''}
+        <pre class="payload-pre" style="margin:0">${esc(txt)}</pre>
+        <div class="foot">
+          <button type="button" class="btn" id="zivTkClose">Close</button>
+          <button type="button" class="btn btn-flame" id="zivTkCopy">${ic('copy')}<span>Copy Config Ticket</span></button>
+        </div>
+      </div>`);
+    const sh = $('#sheet');
+    $('#zivTkClose', sh).onclick = closeSheet;
+    $('#zivTkCopy', sh).onclick = () => copyText(txt, 'ZiVPN config ticket copied');
+    if (subUrl && $('#zivCpSub', sh)) {
+      $('#zivCpSub', sh).onclick = () => copyText(subUrl, 'Subscription link copied');
+    }
+  }
+
+  function openZivpnSettings(ziv, cfg, onSaved = null) {
+    if (!STATE.me || STATE.me.role !== 'super') return;
+    const defHost = (cfg && cfg.domain && cfg.domain !== 'localhost') ? cfg.domain : ((cfg && cfg.ip) || 'localhost');
+    openSheet('ZiVPN Server Settings', 'OBFS & PROXY HOST', `
+      <form class="stack" id="zivCfgForm" autocomplete="off">
+        <label class="field">
+          <span>Proxy Host / Domain (Optional)</span>
+          <input name="public_host" value="${esc(ziv.public_host || '')}" placeholder="Leave blank for ${esc(defHost)}"/>
+          <small style="color:var(--mut);font-size:.76rem">Enter a custom subdomain or VPS IP shown inside user config tickets.</small>
+        </label>
+        <label class="field">
+          <span>OBFS Password</span>
+          <input name="obfs" required value="${esc(ziv.obfs || 'zivpn')}" placeholder="zivpn"/>
+          <small style="color:var(--mut);font-size:.76rem">Must match the OBFS field in the ZiVPN client app (default: <code>zivpn</code>).</small>
+        </label>
+        <div class="foot">
+          <button type="button" class="btn" id="zivCfgCancel">Cancel</button>
+          <button type="submit" class="btn btn-flame" id="zivCfgSave">${ic('check')}<span>Save &amp; Apply</span></button>
+        </div>
+      </form>`);
+    const sh = $('#sheet');
+    $('#zivCfgCancel', sh).onclick = closeSheet;
+    $('#zivCfgForm', sh).onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      const btn = $('#zivCfgSave', sh);
+      btn.disabled = true;
+      try {
+        await api('/settings', {
+          method: 'POST',
+          body: {
+            zivpn: {
+              public_host: String(fd.public_host || '').trim().toLowerCase(),
+              obfs: String(fd.obfs || '').trim() || 'zivpn'
+            }
+          }
+        });
+        toast('ZiVPN settings updated');
+        closeSheet();
+        if (onSaved) await onSaved();
+      } catch (err) {
+        toast(err.message, 'err');
+        btn.disabled = false;
+      }
+    };
+  }
+
+  function openZivpnForm(existing = null, onSaved = null) {
+    if (STATE.me && STATE.me.role === 'viewer') return;
+    const isEdit = !!existing;
+    openSheet(isEdit ? `Edit ZiVPN · ${existing.username}` : 'Create ZiVPN User', 'ZIVPN UDP TUNNEL', `
+      <form class="stack" id="zivUserForm" autocomplete="off">
+        <div class="row2">
+          <label class="field">
+            <span>Name</span>
+            <input name="username" required pattern="[A-Za-z0-9_-]{1,31}" value="${esc(isEdit ? existing.username : '')}" placeholder="e.g. ali_udp" autocomplete="off"/>
+          </label>
+          <label class="field">
+            <span>Password ${isEdit ? '(blank = keep)' : '(blank = auto)'}</span>
+            <input name="password" value="${esc(isEdit ? existing.password : '')}" placeholder="Auto or custom password" autocomplete="off"/>
+          </label>
+        </div>
+        <label class="field">
+          <span>${isEdit ? 'Reset Expiry (Days from today · optional)' : 'Expiry (Days)'}</span>
+          <div class="stepper"><button type="button">−</button><input name="days" type="number" min="1" value="${isEdit ? '' : '30'}" placeholder="${isEdit ? 'Keep current (' + esc(existing.expiry) + ')' : '30'}" data-step="5"/><button type="button">+</button></div>
+        </label>
+        <div class="foot">
+          <button type="button" class="btn" id="zivCancel">Cancel</button>
+          <button type="submit" class="btn btn-flame" id="zivSubmit">${ic(isEdit ? 'check' : 'plus')}<span>${isEdit ? 'Save Changes' : 'Create User'}</span></button>
+        </div>
+      </form>`);
+    const sh = $('#sheet');
+    bindSteppers(sh);
+    $('#zivCancel', sh).onclick = closeSheet;
+    $('#zivUserForm', sh).onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = $('#zivSubmit', sh);
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      btn.disabled = true;
+      try {
+        if (isEdit) {
+          const body = { username: fd.username };
+          if (String(fd.password || '').trim()) body.password = String(fd.password).trim();
+          if (String(fd.days || '').trim()) body.days = Math.max(1, Number(fd.days));
+          const r = await api(`/zivpn/${encodeURIComponent(existing.id)}`, { method: 'PATCH', body });
+          toast(`ZiVPN user ${r.item.username} updated`);
+          closeSheet();
+          if (onSaved) await onSaved();
+        } else {
+          const r = await api('/zivpn', {
+            method: 'POST',
+            body: {
+              username: fd.username,
+              password: String(fd.password || '').trim(),
+              days: Math.max(1, Number(fd.days || 30))
+            }
+          });
+          toast(`ZiVPN user ${r.item.username} created`);
+          closeSheet();
+          if (onSaved) await onSaved();
+          showZivpnTicket(r.item, r.cfg && r.cfg.zivpn);
+        }
+      } catch (err) {
+        toast(err.message, 'err');
+        btn.disabled = false;
+      }
+    };
+  }
+
+  async function renderZivpn(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
+    const res = await api('/zivpn', sig ? { signal: sig } : {});
+    if (!STATE.isAlive(tok, 'zivpn')) return;
+    let items = res.items || [];
+    let cfg = res.cfg || STATE.cfg || {};
+    STATE.cfg = cfg;
+    let ziv = cfg.zivpn || { enabled: false, running: false, installed: false, port: 5667, hop_start: 6000, hop_end: 19999, obfs: 'zivpn', public_host: '' };
+    const isSuper = STATE.me && STATE.me.role === 'super';
+    const isViewer = STATE.me && STATE.me.role === 'viewer';
+    let zivBusy = false;
+
+    setBayHead(
+      'UDP ACCELERATION ENGINE',
+      'ZiVPN UDP',
+      'UDP Port 5667 · Hopping 6000–19999 · Zero SSH / Xray / MTProto Conflict',
+      isViewer ? '' : `<button class="btn btn-flame sm" id="btnZivAdd">${ic('plus')}<span>Create ZiVPN User</span></button>`
+    );
+
+    const hostLabel = () => ziv.public_host || (cfg.domain && cfg.domain !== 'localhost' ? cfg.domain : cfg.ip) || 'localhost';
+
+    mountViewHtml(`
+      <section class="mod hot" style="margin-bottom:14px">
+        <div class="mod-h">
+          <div class="chips">
+            <h3>${ic('zivpn')} ZiVPN UDP Core</h3>
+            <span class="pill ${ziv.running ? 'lit' : 'fire'}" id="zivStatePill">${ziv.running ? 'ON' : (ziv.enabled ? 'STARTING' : 'OFF')}</span>
+            ${ziv.installed === false ? `<span class="pill fire">BINARY PENDING (run alyan-update)</span>` : ''}
+          </div>
+          <div class="chips">
+            ${isSuper ? `<button type="button" class="switch ${ziv.enabled ? 'on' : ''}" id="swZivHeader" title="Turn ZiVPN UDP ON / OFF"></button>` : ''}
+            ${isSuper ? `<button type="button" class="btn sm" id="btnZivCfg">${ic('sliders')}<span>Host &amp; OBFS</span></button>` : ''}
+          </div>
+        </div>
+        <div class="sub">
+          Endpoint: <code id="zivHostBadge">${esc(hostLabel())}:${esc(ziv.port || 5667)}</code> ·
+          Hop: <b id="zivHopBadge">${esc(ziv.hop_start || 6000)}-${esc(ziv.hop_end || 19999)} UDP</b> ·
+          OBFS: <code id="zivObfsBadge">${esc(ziv.obfs || 'zivpn')}</code> ·
+          Users: <b id="zivUserCount">${items.length}</b>
+        </div>
+      </section>
+
+      <div class="toolbar">
+        <div class="search">${ic('search')}<input id="zivSearch" placeholder="Filter ZiVPN accounts by name or expiry…" value="${esc(STATE.searchZivpn)}"/></div>
+        <div class="chips"><span class="pill" id="zivCountPill">${items.length} total</span></div>
+      </div>
+
+      <div id="zivCardHost"></div>`);
+
+    const refreshZivpn = async () => {
+      const fresh = await api('/zivpn');
+      if (!STATE.isAlive(tok, 'zivpn')) return;
+      items = fresh.items || [];
+      if (fresh.cfg) {
+        cfg = fresh.cfg;
+        STATE.cfg = cfg;
+        if (cfg.zivpn) ziv = cfg.zivpn;
+      }
+      const pill = $('#zivStatePill');
+      if (pill) {
+        pill.className = `pill ${ziv.running ? 'lit' : 'fire'}`;
+        pill.textContent = ziv.running ? 'ON' : (ziv.enabled ? 'STARTING' : 'OFF');
+      }
+      const swHdr = $('#swZivHeader');
+      if (swHdr) swHdr.classList.toggle('on', !!ziv.enabled);
+      const hEl = $('#zivHostBadge');
+      if (hEl) hEl.textContent = `${hostLabel()}:${ziv.port || 5667}`;
+      const oEl = $('#zivObfsBadge');
+      if (oEl) oEl.textContent = ziv.obfs || 'zivpn';
+      const uEl = $('#zivUserCount');
+      if (uEl) uEl.textContent = String(items.length);
+      paintZivCards();
+    };
+
+    const paintZivCards = () => {
+      const host = $('#zivCardHost');
+      if (!host) return;
+      const q = (STATE.searchZivpn || '').trim().toLowerCase();
+      const filtered = items.filter(u => !q || u.username.toLowerCase().includes(q) || (u.expiry || '').includes(q));
+      const cp = $('#zivCountPill');
+      if (cp) cp.textContent = `${filtered.length} shown`;
+
+      const renderKey = `${ziv.port}:${ziv.obfs}:${ziv.public_host || ''}:${q}|` + filtered.map(u => `${u.id}:${u.username}:${u.password}:${u.status}:${u.expiry}`).join('|');
+      if (host._lastRenderKey === renderKey) return;
+      host._lastRenderKey = renderKey;
+
+      host.innerHTML = filtered.length ? `<div class="cards">${filtered.map(u => {
+        const isDis = u.status === 'disabled';
+        const dLeft = daysLeft(u.expiry);
+        return `
+        <article class="mod acc ${isDis ? 'acc-disabled' : ''}">
+          <div class="acc-top">
+            ${hexAvatar((u.username || 'Z')[0].toUpperCase(), !isDis)}
+            <div>
+              <div class="acc-n">${esc(u.username)} ${isDis ? `<span class="pill is-disabled">disabled</span>` : `<span class="pill lit">active</span>`}</div>
+              <div class="acc-m">OBFS: <b>${esc(u.obfs || ziv.obfs || 'zivpn')}</b> · Port: <b>${esc(u.port || 5667)}</b> (Hop ${esc(u.hop_range || '6000-19999')})</div>
+            </div>
+          </div>
+          <div class="acc-stats">
+            <div class="st"><span>PASSWORD</span><b>${esc(u.password)}</b></div>
+            <div class="st"><span>EXPIRY</span><b>${dLeft}d</b></div>
+            <div class="st"><span>VALID UNTIL</span><b>${esc(u.expiry)}</b></div>
+          </div>
+          ${isViewer ? '' : `
+          <div class="acc-act">
+            <button type="button" class="btn sm btn-flame" data-zticket="${esc(u.id)}"><span>Ticket</span></button>
+            ${u.sub_token ? `<button type="button" class="btn sm" title="Copy ZiVPN Subscription Link" data-zsub="${esc(u.id)}">${ic('globe')}<span>Sub</span></button>` : ''}
+            <button type="button" class="btn sm ${isDis ? 'btn-toggle-on' : 'btn-toggle-off'}" data-ztoggle="${esc(u.id)}" data-dis="${isDis ? '1' : '0'}">${ic(isDis ? 'check' : 'power')}<span>${isDis ? 'Enable' : 'Disable'}</span></button>
+            <button type="button" class="icon-btn sm" title="Edit user" data-zedit="${esc(u.id)}">${ic('edit')}</button>
+            <button type="button" class="icon-btn sm danger" title="Delete user" data-zdel="${esc(u.id)}">${ic('trash')}</button>
+          </div>`}
+        </article>`;
+      }).join('')}</div>` : `<div class="mod empty">${ic('zivpn')}<p>No ZiVPN UDP users yet. Click <b>Create ZiVPN User</b> to add one.</p></div>`;
+
+      if (!isViewer) {
+        $$('[data-zticket]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.id === b.dataset.zticket); if (u) showZivpnTicket(u, ziv); }; });
+        $$('[data-zsub]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.id === b.dataset.zsub); if (u) showSubSheet(u, 'ZIVPN'); }; });
+        $$('[data-ztoggle]', host).forEach(b => {
+          b.onclick = async () => {
+            const nextStatus = b.dataset.dis === '1' ? 'active' : 'disabled';
+            try {
+              const target = items.find(x => x.id === b.dataset.ztoggle);
+              await api(`/zivpn/${encodeURIComponent(b.dataset.ztoggle)}`, { method: 'PATCH', body: { status: nextStatus } });
+              toast(`${target ? target.username : 'ZiVPN user'} ${nextStatus === 'disabled' ? 'disabled' : 'enabled'}`);
+              await refreshZivpn();
+            } catch (err) { toast(err.message, 'err'); }
+          };
+        });
+        $$('[data-zedit]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.id === b.dataset.zedit); if (u) openZivpnForm(u, refreshZivpn); }; });
+        $$('[data-zdel]', host).forEach(b => {
+          b.onclick = async () => {
+            const card = b.closest('.acc');
+            try {
+              await api(`/zivpn/${encodeURIComponent(b.dataset.zdel)}`, { method: 'DELETE' });
+              toast('ZiVPN user deleted');
+              await nanoDisintegrate(card);
+              items = items.filter(x => x.id !== b.dataset.zdel);
+              paintZivCards();
+            } catch (err) { toast(err.message, 'err'); }
+          };
+        });
+      }
+    };
+
+    if (isSuper && $('#swZivHeader')) {
+      $('#swZivHeader').onclick = async () => {
+        const sw = $('#swZivHeader');
+        const wantOn = !ziv.enabled;
+        sw.disabled = true;
+        try {
+          const r = await api('/settings', { method: 'POST', body: { zivpn: { enabled: wantOn } } });
+          if (r.cfg && r.cfg.zivpn) ziv = r.cfg.zivpn;
+          toast(ziv.enabled ? 'ZiVPN UDP ON' : 'ZiVPN UDP OFF');
+          await refreshZivpn();
+        } catch (err) { toast(err.message, 'err'); }
+        finally { sw.disabled = false; }
+      };
+    }
+    if (isSuper && $('#btnZivCfg')) {
+      $('#btnZivCfg').onclick = () => openZivpnSettings(ziv, cfg, refreshZivpn);
+    }
+    if (!isViewer && $('#btnZivAdd')) {
+      $('#btnZivAdd').onclick = () => openZivpnForm(null, refreshZivpn);
+    }
+    if ($('#zivSearch')) {
+      $('#zivSearch').oninput = (e) => { STATE.searchZivpn = e.target.value; paintZivCards(); };
+    }
+
+    paintZivCards();
+
+    STATE.timer = setInterval(async () => {
+      if (!STATE.isAlive(tok, 'zivpn') || document.hidden || zivBusy || $('.acc.is-disintegrating')) return;
+      zivBusy = true;
+      try { await refreshZivpn(); } catch {} finally { zivBusy = false; }
+    }, 3000);
+  }
+
   /* ═════════════════════ 8. LIST (Activity & Event List · 2s Sync) ═════════════════════ */
   async function renderAudit(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
     let items = ((await api('/audit', sig ? { signal: sig } : {})).items) || [];
@@ -3658,6 +4008,7 @@
       <div class="qc-grid">
         <button class="qc" data-qa="ssh">${ic('tunnel')}<b>New SSH Account</b><span>Direct · SSL · WS /alyan</span></button>
         <button class="qc" data-qa="vless">${ic('bolt')}<b>New VLESS Client</b><span>WS · gRPC · XHTTP on 443</span></button>
+        <button class="qc" data-qa="zivpn">${ic('zivpn')}<b>New ZiVPN UDP User</b><span>UDP 5667 · Hop 6000-19999</span></button>
         <button class="qc" data-qa="vmess">${ic('bolt')}<b>New VMess Client</b><span>TLS 443 &amp; HTTP 80</span></button>
         <button class="qc" data-qa="trojan">${ic('lock')}<b>New Trojan Client</b><span>TLS 443 WS · TCP · gRPC</span></button>
         <button class="qc" data-qa="engine">${ic('engine')}<b>System Daemons</b><span>HAProxy · Nginx · Dropbear · WS</span></button>
@@ -3669,6 +4020,7 @@
         const qa = b.dataset.qa;
         closeSheet();
         if (qa === 'ssh') { go('tunnels'); setTimeout(() => openSshForm(), 40); }
+        else if (qa === 'zivpn') { go('zivpn'); setTimeout(() => openZivpnForm(null, null), 40); }
         else if (['vless', 'vmess', 'trojan'].includes(qa)) { STATE.xrayProto = qa; go('xray'); setTimeout(() => openXrayForm(qa), 40); }
         else { go(qa); }
       };
@@ -3684,6 +4036,7 @@
         { label: 'Create SSH Account (/alyan)', icon: 'plus', run: () => { go('tunnels'); setTimeout(() => openSshForm(), 40); }, key: 'N S' }
       ]),
       { label: 'Open SSH Accounts', icon: 'tunnel', run: () => go('tunnels') },
+      { label: 'Open ZiVPN UDP', icon: 'zivpn', run: () => go('zivpn') },
       { label: 'Open Engine (Services & Ports)', icon: 'engine', run: () => go('engine') },
       { label: 'Open VPS Info', icon: 'chart', run: () => go('telemetry') },
       { label: 'Open Settings', icon: 'sliders', run: () => go('forge') },

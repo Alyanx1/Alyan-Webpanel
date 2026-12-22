@@ -1,0 +1,21 @@
+[Unit]
+Description=Alyan ZiVPN UDP Tunnel Engine (UDP 5667 · Hop 6000-19999)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/zivpn/config.json
+
+[Service]
+Type=simple
+User=root
+Environment=ZIVPN_LOG_LEVEL=info
+ExecStart=/usr/local/bin/zivpn server -c /etc/zivpn/config.json
+Restart=always
+RestartSec=3
+RestartPreventExitStatus=2
+LimitNOFILE=1048576
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
