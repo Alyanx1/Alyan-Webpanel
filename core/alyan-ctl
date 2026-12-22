@@ -630,7 +630,7 @@ def _apply_zivpn_firewall(cfg: dict) -> None:
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4,
             )
             subprocess.run(
-                [ipt, "-t", "nat", "-A", ZIVPN_CHAIN, "-j", "REDIRECT", "--to-ports", str(port)],
+                [ipt, "-t", "nat", "-A", ZIVPN_CHAIN, "-p", "udp", "-j", "REDIRECT", "--to-ports", str(port)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4,
             )
             subprocess.run(
