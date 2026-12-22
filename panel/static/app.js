@@ -3285,7 +3285,7 @@
     const port = (u && u.port) || (zivCfg && zivCfg.port) || 5667;
     const hop = (u && u.hop_range) || ((zivCfg && zivCfg.hop_start && zivCfg.hop_end) ? `${zivCfg.hop_start}-${zivCfg.hop_end}` : '6000-19999');
     const obfs = (u && u.obfs) || (zivCfg && zivCfg.obfs) || 'zivpn';
-    const subUrl = subUrlFor(u);
+    const subUrl = buildSubUrl(u, cfg || STATE.cfg);
     const lines = [
       '=== ALYAN ZIVPN UDP ===',
       `User      : ${u.username}`,
@@ -3307,32 +3307,37 @@
     const port = u.port || ziv.port || 5667;
     const hop = u.hop_range || `${ziv.hop_start || 6000}-${ziv.hop_end || 19999}`;
     const obfs = u.obfs || ziv.obfs || 'zivpn';
-    const subUrl = subUrlFor(u);
-    openSheet(`ZiVPN Config · ${u.username}`, 'ZIVPN UDP TICKET', `
-      <div class="stack">
-        <div class="kv-grid">
-          <div class="kv"><span>Host / IP</span><b>${esc(host)}</b></div>
-          <div class="kv"><span>UDP Port</span><b>${esc(port)} (Hop ${esc(hop)})</b></div>
-          <div class="kv"><span>OBFS Password</span><b><code>${esc(obfs)}</code></b></div>
-          <div class="kv"><span>Account Password</span><b><code>${esc(u.password)}</code></b></div>
+    const subUrl = buildSubUrl(u, STATE.cfg);
+    openSheet(`ZiVPN Account: ${u.username}`, 'ZIVPN UDP TICKET', `
+      <div class="ticket">
+        <div class="ticket-h"><b>${esc(u.username)}</b><span>ZIVPN · UDP ${esc(port)}</span></div>
+        <div class="ticket-b">
+          <div class="tk-row"><span>Host / IP</span><b>${esc(host)}</b><button type="button" class="icon-btn sm" data-zcp="${esc(host)}">${ic('copy')}</button></div>
+          <div class="tk-row"><span>UDP Port</span><b>${esc(port)} (Hop ${esc(hop)})</b><button type="button" class="icon-btn sm" data-zcp="${esc(port)}">${ic('copy')}</button></div>
+          <div class="tk-row"><span>OBFS Pass</span><b>${esc(obfs)}</b><button type="button" class="icon-btn sm" data-zcp="${esc(obfs)}">${ic('copy')}</button></div>
+          <div class="tk-row"><span>Password</span><b>${esc(u.password)}</b><button type="button" class="icon-btn sm" data-zcp="${esc(u.password)}">${ic('copy')}</button></div>
+          <div class="tk-row"><span>Expiry</span><b>${esc(u.expiry)} (${daysLeft(u.expiry)}d)</b><span></span></div>
+          ${subUrl ? `
+          <div class="tk-sec"></div>
+          <div class="tk-label">CLIENT SUBSCRIPTION / STATUS LINK</div>
+          <div class="link-row">
+            <div style="min-width:0"><b>ZiVPN Status Portal</b><code>${esc(subUrl)}</code></div>
+            <a class="icon-btn sm" title="Open Status Page" href="${esc(subUrl)}" target="_blank" rel="noopener">${ic('globe')}</a>
+            <button type="button" class="icon-btn sm" title="Copy Sub Link" data-zcp="${esc(subUrl)}">${ic('copy')}</button>
+          </div>` : ''}
+          <div class="tk-sec"></div>
+          <div class="tk-label">CONFIG TICKET SUMMARY</div>
+          <div class="payload">${esc(txt)}</div>
         </div>
-        ${subUrl ? `
-        <div class="link-row" style="grid-template-columns:1fr auto">
-          <div style="min-width:0"><span>PORTAL LINK</span><code>${esc(subUrl)}</code></div>
-          <button type="button" class="icon-btn sm" title="Copy Subscription Link" id="zivCpSub">${ic('copy')}</button>
-        </div>` : ''}
-        <pre class="payload-pre" style="margin:0">${esc(txt)}</pre>
-        <div class="foot">
-          <button type="button" class="btn" id="zivTkClose">Close</button>
-          <button type="button" class="btn btn-flame" id="zivTkCopy">${ic('copy')}<span>Copy Config Ticket</span></button>
-        </div>
+      </div>
+      <div class="foot">
+        <button type="button" class="btn" id="zivTkClose">Close</button>
+        <button type="button" class="btn btn-flame" id="zivTkCopy">${ic('copy')}<span>Copy Config Ticket</span></button>
       </div>`);
     const sh = $('#sheet');
+    $$('[data-zcp]', sh).forEach(b => { b.onclick = () => copyText(b.dataset.zcp); });
     $('#zivTkClose', sh).onclick = closeSheet;
     $('#zivTkCopy', sh).onclick = () => copyText(txt, 'ZiVPN config ticket copied');
-    if (subUrl && $('#zivCpSub', sh)) {
-      $('#zivCpSub', sh).onclick = () => copyText(subUrl, 'Subscription link copied');
-    }
   }
 
   function openZivpnSettings(ziv, cfg, onSaved = null) {
