@@ -2902,75 +2902,48 @@
     };
   }
 
-  /* ═════════════════════ 8. TELEGRAM (Bot + MTProto Proxy Engine) ═════════════════════ */
-  function showMtprotoLinks(u, cfgOverride = null) {
-    const cfg = cfgOverride || STATE.cfg || {};
+  /* ═════════════════════ 8. TELEGRAM (Bot + Simple MTProto Proxy) ═════════════════════ */
+  function showMtprotoLinks(u) {
     const links = u.links || [];
-    const subUrl = buildSubUrl(u, cfg);
-    const primaryUri = (links[0] && links[0].uri) || subUrl || '';
-    openSheet(`${u.username} · MTProto Proxy`, 'TELEGRAM PROXY CONNECT & QR', `
+    const primary = links[0] || {};
+    const tgUri = primary.uri || '';
+    openSheet(`${u.username} · Proxy Ready`, 'TELEGRAM MTPROTO PROXY', `
       <div class="stack">
-        <div class="qr-box" id="qrTarget">${renderQrSvg(primaryUri)}</div>
-        <div class="tiny dim center" id="qrCaption">${esc((links[0] && links[0].name) || 'Telegram MTProxy')}</div>
-        ${subUrl ? `
-        <div class="link-row" style="border-color:rgba(255,106,0,.38);background:rgba(255,90,0,.07)">
-          <div style="min-width:0"><b>MTProto Subscription / Status Link</b><code>${esc(subUrl)}</code></div>
-          <a class="icon-btn sm" title="Open Status Page" href="${esc(subUrl)}" target="_blank" rel="noopener">${ic('globe')}</a>
-          <button class="icon-btn sm" title="Copy Subscription URL" data-cpuri="${esc(subUrl)}">${ic('copy')}</button>
-        </div>` : ''}
-        ${links.map((l, idx) => `
-          <div class="link-row" style="grid-template-columns:1fr auto">
-            <div style="min-width:0">
-              <b>${esc(l.name)} ${l.tag ? `<span class="pill lit">${esc(l.tag)}</span>` : ''}</b>
-              <code>${esc(l.uri)}</code>
-            </div>
-            <div class="chips" style="flex-wrap:nowrap">
-              <a class="btn sm btn-flame" href="${esc(l.uri)}" target="_blank" rel="noopener" title="Open directly in Telegram">${ic('send')}<span>Connect</span></a>
-              <button class="icon-btn sm" title="Show QR" data-qri="${idx}">${ic('qr')}</button>
-              <button class="icon-btn sm" title="Copy tg:// link" data-cpuri="${esc(l.uri)}">${ic('copy')}</button>
-              <button class="icon-btn sm" title="Copy t.me share link" data-cpuri="${esc(l.web_uri || l.uri)}">${ic('globe')}</button>
-            </div>
-          </div>`).join('')}
-        ${links.length ? `<button class="btn btn-flame wide" id="cpAllMtp">${ic('copy')}<span>Copy All Proxy Links (tg:// &amp; t.me)</span></button>` : ''}
+        <div class="link-row" style="grid-template-columns:1fr auto;border-color:rgba(255,106,0,.35);background:rgba(255,90,0,.06)">
+          <div style="min-width:0">
+            <b>Proxy Link</b>
+            <code>${esc(tgUri)}</code>
+          </div>
+          <button type="button" class="btn sm" id="cpMtpMain">${ic('copy')}<span>Copy</span></button>
+        </div>
+        ${tgUri ? `
+        <a class="btn btn-flame wide" href="${esc(tgUri)}" id="btnConnectTgModal">${ic('send')}<span>Connect to Telegram</span></a>` : ''}
       </div>`);
-    $$('[data-qri]', $('#sheet')).forEach(b => {
-      b.onclick = () => { const l = links[+b.dataset.qri]; if (!l) return; $('#qrTarget').innerHTML = renderQrSvg(l.uri); $('#qrCaption').textContent = l.name; };
-    });
-    $$('[data-cpuri]', $('#sheet')).forEach(b => { b.onclick = () => copyText(b.dataset.cpuri, 'Proxy link copied'); });
-    const cpAll = $('#cpAllMtp', $('#sheet'));
-    if (cpAll) {
-      cpAll.onclick = () => copyText(links.map(l => `${l.name}:\n${l.uri}\n${l.web_uri || ''}`).join('\n\n'), 'All MTProto links copied');
-    }
+    const cpBtn = $('#cpMtpMain', $('#sheet'));
+    if (cpBtn) cpBtn.onclick = () => copyText(tgUri, 'Proxy link copied');
   }
 
-  function openMtprotoForm(existing = null, onSaved = null) {
+  function openMtprotoForm(onSaved = null) {
     if (STATE.me && STATE.me.role === 'viewer') return;
-    openSheet(existing ? `Edit ${existing.username}` : 'Create MTProto Proxy', existing ? 'EDIT MTPROTO ACCOUNT' : 'NEW TELEGRAM PROXY USER', `
+    openSheet('Create Proxy', 'TELEGRAM MTPROTO PROXY', `
       <form class="stack" id="mtpUserForm" autocomplete="off">
-        <label class="field"><span>Username</span><input name="username" required pattern="[A-Za-z0-9_-]{1,31}" value="${existing ? esc(existing.username) : ''}" placeholder="Enter username" autocomplete="off"/></label>
-        <div class="row3">
-          <label class="field"><span>Days</span><div class="stepper"><button type="button">−</button><input name="days" type="number" min="1" value="${existing ? Math.max(1, daysLeft(existing.expiry)) : 30}" data-step="5"/><button type="button">+</button></div></label>
-          <label class="field"><span>GB Limit (0=∞)</span><div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" step="any" value="${existing ? existing.gb_limit : 0}" data-step="5"/><button type="button">+</button></div></label>
-          <label class="field"><span>Device Limit (0=∞)</span><div class="stepper"><button type="button">−</button><input name="ip_limit" type="number" min="0" value="${existing ? existing.ip_limit : 2}" data-step="1"/><button type="button">+</button></div></label>
-        </div>
         <label class="field">
-          <span>32-Hex Secret (${existing ? 'leave blank to keep' : 'optional — auto-generated'})</span>
-          <input name="secret" value="" placeholder="${existing ? esc(existing.secret) : 'Leave blank for secure 32-hex secret'}" autocomplete="off"/>
+          <span>Name</span>
+          <input name="username" required pattern="[A-Za-z0-9_-]{1,31}" placeholder="Enter proxy name" autocomplete="off"/>
         </label>
-        ${existing ? `
         <div class="row2">
-          <label class="tg-row" style="border:1px solid var(--line);border-radius:12px;padding:10px 12px">
-            <div><b>Reset Data Used</b><small>${fmtBytes(existing.used_bytes)} currently used</small></div>
-            <input type="checkbox" name="reset_quota" value="1"/>
+          <label class="field">
+            <span>Data Limit (GB · 0 = Unlimited)</span>
+            <div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" step="any" value="0" data-step="5"/><button type="button">+</button></div>
           </label>
-          <label class="tg-row" style="border:1px solid var(--line);border-radius:12px;padding:10px 12px">
-            <div><b>Regenerate Secret</b><small>Invalidates old proxy link</small></div>
-            <input type="checkbox" name="regenerate_secret" value="1"/>
+          <label class="field">
+            <span>Expiry (Days)</span>
+            <div class="stepper"><button type="button">−</button><input name="days" type="number" min="1" value="30" data-step="5"/><button type="button">+</button></div>
           </label>
-        </div>` : ''}
+        </div>
         <div class="foot">
           <button type="button" class="btn" id="mtpCancel">Cancel</button>
-          <button type="submit" class="btn btn-flame">${ic('check')}<span>${existing ? 'Save Changes' : 'Create Proxy'}</span></button>
+          <button type="submit" class="btn btn-flame" id="mtpSubmit">${ic('plus')}<span>Create Proxy</span></button>
         </div>
       </form>`);
     const sh = $('#sheet');
@@ -2978,33 +2951,27 @@
     $('#mtpCancel', sh).onclick = closeSheet;
     $('#mtpUserForm', sh).onsubmit = async (e) => {
       e.preventDefault();
+      const btn = $('#mtpSubmit', sh);
       const fd = Object.fromEntries(new FormData(e.target).entries());
+      btn.disabled = true;
       try {
-        if (existing) {
-          await api(`/mtproto/${encodeURIComponent(existing.id)}`, {
-            method: 'PATCH',
-            body: {
-              username: fd.username,
-              days: Number(fd.days || 30),
-              gb_limit: Number(fd.gb_limit || 0),
-              ip_limit: Number(fd.ip_limit || 0),
-              secret: (fd.secret || '').trim() || undefined,
-              reset_quota: fd.reset_quota === '1',
-              regenerate_secret: fd.regenerate_secret === '1'
-            }
-          });
-          toast(`MTProto user ${fd.username} updated`);
-        } else {
-          const r = await api('/mtproto', { method: 'POST', body: fd });
-          toast(`MTProto user ${r.item.username} created`);
-          closeSheet();
-          if (onSaved) await onSaved();
-          showMtprotoLinks(r.item, r.cfg);
-          return;
-        }
+        const r = await api('/mtproto', {
+          method: 'POST',
+          body: {
+            username: fd.username,
+            gb_limit: Number(fd.gb_limit || 0),
+            days: Math.max(1, Number(fd.days || 30)),
+            ip_limit: 0
+          }
+        });
+        toast(`Proxy ${r.item.username} created`);
         closeSheet();
         if (onSaved) await onSaved();
-      } catch (err) { toast(err.message, 'err'); }
+        showMtprotoLinks(r.item);
+      } catch (err) {
+        toast(err.message, 'err');
+        btn.disabled = false;
+      }
     };
   }
 
@@ -3017,7 +2984,7 @@
     const cfg = mtpRes.cfg || meRes.cfg || {};
     STATE.cfg = cfg;
     const bot = cfg.bot || { enabled: false, token: '', admin_id: '', alerts: true };
-    let mtp = cfg.mtproto || { enabled: false, running: false, port: 9443, tls_domain: 'www.google.com', ad_tag: '', tls: true, secure: false, conns_per_device: 8 };
+    let mtp = cfg.mtproto || { enabled: false, running: false, port: 9443, tls_domain: 'www.google.com' };
     let mtpItems = mtpRes.items || [];
     let mtpBusy = false;
     const isSuper = STATE.me && STATE.me.role === 'super';
@@ -3026,11 +2993,9 @@
     setBayHead(
       'REMOTE TELEGRAM ENGINE',
       'Telegram',
-      'Manage your Telegram Bot daemon & high-speed Fake-TLS MTProto Proxy'
+      'Manage your Telegram Bot & high-speed MTProto Proxy'
     );
 
-    const calcTotalUsed = (arr) => arr.reduce((a, b) => a + Number(b.used_bytes || 0), 0);
-    const calcOnline = (arr) => arr.reduce((a, b) => a + (b.status === 'active' ? Number(b.online || 0) : 0), 0);
     const isRunning = !!mtp.running;
 
     mountViewHtml(`
@@ -3072,75 +3037,22 @@
         </section>
       </div>
 
-      <div class="grid g2" style="margin-top:16px">
-        <section class="mod hot">
-          <div class="mod-h">
-            <h3>${ic('shield')} Telegram MTProto Proxy</h3>
-            <div class="chips">
-              <span class="pill ${isRunning ? 'lit' : 'fire'}" id="mtpStatePill">${isRunning ? 'PROXY ONLINE' : (mtp.enabled ? 'STARTING' : 'STOPPED')}</span>
-              ${isSuper ? `<button type="button" class="switch ${mtp.enabled ? 'on' : ''}" id="swMtpHeader" title="Turn MTProto Proxy ON / OFF"></button>` : ''}
-            </div>
+      <section class="mod hot" style="margin-top:16px">
+        <div class="mod-h">
+          <div class="chips">
+            <h3>${ic('shield')} MTProto Proxy</h3>
+            <span class="pill ${isRunning ? 'lit' : 'fire'}" id="mtpStatePill">${isRunning ? 'ON' : (mtp.enabled ? 'STARTING' : 'OFF')}</span>
           </div>
-          <form class="stack" id="mtpForm" autocomplete="off">
-            <div class="row2">
-              <label class="field"><span>Proxy TCP Port</span><input name="port" type="number" min="1024" max="65535" required value="${esc(mtp.port || 9443)}" ${isSuper ? '' : 'disabled'}/></label>
-              <label class="field"><span>Fake-TLS Mask Domain</span><input name="tls_domain" required value="${esc(mtp.tls_domain || 'www.google.com')}" placeholder="www.google.com" ${isSuper ? '' : 'disabled'}/></label>
-            </div>
-            <div class="row2">
-              <label class="field"><span>Sponsor Ad Tag (@MTProxybot)</span><input name="ad_tag" maxlength="32" value="${esc(mtp.ad_tag || '')}" placeholder="Optional 32-hex tag" ${isSuper ? '' : 'disabled'}/></label>
-              <label class="field"><span>Connections / Device</span><input name="conns_per_device" type="number" min="1" max="64" required value="${esc(mtp.conns_per_device || 8)}" ${isSuper ? '' : 'disabled'}/></label>
-            </div>
-            <div class="tg-row">
-              <div><b>Fake-TLS Mode (<code>ee...</code> Secret)</b><small>Disguises proxy handshake as HTTPS to <code>${esc(mtp.tls_domain || 'www.google.com')}</code></small></div>
-              <button type="button" class="switch ${mtp.tls !== false ? 'on' : ''}" id="swMtpTls" ${isSuper ? '' : 'disabled'}></button>
-            </div>
-            <div class="tg-row">
-              <div><b>Random Padding / Secure Mode (<code>dd...</code>)</b><small>Optional fallback link format without TLS domain prefix</small></div>
-              <button type="button" class="switch ${mtp.secure ? 'on' : ''}" id="swMtpSec" ${isSuper ? '' : 'disabled'}></button>
-            </div>
-            <div class="chips">
-              ${isSuper ? `
-              <button type="submit" class="btn btn-flame sm">${ic('check')}<span>Save &amp; Apply Proxy</span></button>
-              <button type="button" class="btn sm" id="btnMtpRestart">${ic('refresh')}<span>Restart</span></button>` : ''}
-              <button type="button" class="btn sm" id="btnMtpLogs">${ic('terminal')}<span>Logs</span></button>
-            </div>
-          </form>
-        </section>
-
-        <section class="mod">
-          <div class="mod-h">
-            <h3>${ic('globe')} MTProxy Live Telemetry &amp; Control</h3>
-            <span class="sub" id="mtpEndpointSub">${esc(cfg.ip || cfg.domain || '0.0.0.0')}:${esc(mtp.port || 9443)}</span>
+          <div class="chips">
+            ${isSuper ? `<button type="button" class="switch ${mtp.enabled ? 'on' : ''}" id="swMtpHeader" title="Turn MTProto Proxy ON / OFF"></button>` : ''}
+            ${isViewer ? '' : `<button type="button" class="btn btn-flame sm" id="btnMtpAdd">${ic('plus')}<span>Create Proxy</span></button>`}
           </div>
-          <div class="acc-stats" style="margin-top:4px">
-            <div class="st"><span>STATUS</span><b id="mtpStatState">${isRunning ? 'Online' : 'Stopped'}</b></div>
-            <div class="st"><span>ACCOUNTS</span><b id="mtpStatCount">${mtpItems.length}</b></div>
-            <div class="st"><span>LIVE CONNS</span><b id="mtpStatOnline">${calcOnline(mtpItems)}</b></div>
-          </div>
-          <div class="acc-stats" style="margin-top:10px">
-            <div class="st"><span>TOTAL TRAFFIC</span><b id="mtpStatTraffic">${fmtBytes(calcTotalUsed(mtpItems))}</b></div>
-            <div class="st"><span>FAKE-TLS SNI</span><b>${esc(mtp.tls_domain || 'www.google.com')}</b></div>
-            <div class="st"><span>ISOLATION</span><b>Independent</b></div>
-          </div>
-          <p class="note" style="margin-top:12px">
-            MTProxy runs on dedicated port <b>${esc(mtp.port || 9443)}</b> via <code>alyan-mtproto.service</code> — HAProxy, Nginx, Dropbear, SSH-WS, and Xray remain untouched.
-          </p>
-          ${isViewer ? '' : `
-          <div class="chips" style="margin-top:14px">
-            <button type="button" class="btn btn-flame sm" id="btnMtpAddTop">${ic('plus')}<span>Create Proxy Account</span></button>
-            <button type="button" class="btn sm" id="btnMtpTrialTop">${ic('bolt')}<span>Quick Trial</span></button>
-          </div>`}
-        </section>
-      </div>
-
-      <div class="toolbar" style="margin-top:18px">
-        <div class="search">${ic('search')}<input id="mtpSearch" placeholder="Search MTProto proxy user…" value="${esc(STATE.searchMtp)}"/></div>
-        <span class="live" id="mtpLiveMeta"><i class="dot lit"></i> ${mtpItems.length} proxies · live 2s</span>
-        ${isViewer ? '' : `
-        <button type="button" class="btn sm" id="btnMtpTrial">${ic('bolt')}<span>Quick Trial</span></button>
-        <button type="button" class="btn btn-flame sm" id="btnMtpAdd">${ic('plus')}<span>Create Proxy</span></button>`}
-      </div>
-      <div id="mtpCardHost"></div>`);
+        </div>
+        <div class="sub" style="margin-bottom:14px">
+          Fast Fake-TLS Telegram Proxy · Server <code>${esc(cfg.ip || cfg.domain || '0.0.0.0')}:${esc(mtp.port || 9443)}</code> · Users: <b id="mtpUserCount">${mtpItems.length}</b>
+        </div>
+        <div id="mtpCardHost"></div>
+      </section>`);
 
     let enabled = !!bot.enabled, alerts = !!bot.alerts;
     $('#swBotOn').onclick = (e) => { enabled = !enabled; e.currentTarget.classList.toggle('on', enabled); };
@@ -3160,8 +3072,6 @@
     };
 
     let mtpEnabled = !!mtp.enabled;
-    let mtpTls = mtp.tls !== false;
-    let mtpSec = !!mtp.secure;
 
     const refreshMtproto = async () => {
       const fresh = await api('/mtproto');
@@ -3178,106 +3088,73 @@
       const pill = $('#mtpStatePill');
       if (pill) {
         pill.className = `pill ${runNow ? 'lit' : 'fire'}`;
-        pill.textContent = runNow ? 'PROXY ONLINE' : (mtp.enabled ? 'STARTING' : 'STOPPED');
+        pill.textContent = runNow ? 'ON' : (mtp.enabled ? 'STARTING' : 'OFF');
       }
       const swHdr = $('#swMtpHeader');
       if (swHdr) swHdr.classList.toggle('on', mtpEnabled);
-      const stState = $('#mtpStatState'); if (stState) stState.textContent = runNow ? 'Online' : 'Stopped';
-      const stCnt = $('#mtpStatCount'); if (stCnt) stCnt.textContent = String(mtpItems.length);
-      const stOn = $('#mtpStatOnline'); if (stOn) stOn.textContent = String(calcOnline(mtpItems));
-      const stTr = $('#mtpStatTraffic'); if (stTr) stTr.textContent = fmtBytes(calcTotalUsed(mtpItems));
-      const epSub = $('#mtpEndpointSub'); if (epSub) epSub.textContent = `${cfg.ip || cfg.domain || '0.0.0.0'}:${mtp.port || 9443}`;
+      const cntEl = $('#mtpUserCount');
+      if (cntEl) cntEl.textContent = String(mtpItems.length);
       paintMtpCards();
     };
 
     const paintMtpCards = () => {
       const host = $('#mtpCardHost');
       if (!host) return;
-      const q = (STATE.searchMtp || '').toLowerCase();
-      const list = mtpItems.filter(u => !q || u.username.toLowerCase().includes(q));
-      const meta = $('#mtpLiveMeta');
-      if (meta) meta.innerHTML = `<i class="dot lit"></i> ${mtpItems.length} proxies · live 2s`;
-
-      const renderKey = `${mtp.port}:${mtp.tls_domain}:${mtp.tls}:${mtp.secure}|` + list.map(u => `${u.id}:${u.status}:${u.online}:${u.used_bytes}:${u.bps||0}:${u.secret}`).join('|');
+      const renderKey = `${mtp.port}:${mtp.tls_domain}|` + mtpItems.map(u => `${u.id}:${u.status}:${u.used_bytes}:${u.gb_limit}:${u.expiry}`).join('|');
       if (host._lastRenderKey === renderKey) return;
       host._lastRenderKey = renderKey;
 
-      host.innerHTML = list.length ? `<div class="cards">${list.map(u => {
+      host.innerHTML = mtpItems.length ? `<div class="cards">${mtpItems.map(u => {
         const isDis = u.status === 'disabled';
         const pct = u.gb_limit > 0 ? Math.min(100, (u.used_bytes / (u.gb_limit * 1073741824)) * 100) : 100;
-        const onlineCnt = isDis ? 0 : Number(u.online || 0);
-        if (isViewer) {
-          return `
-          <article class="mod acc ${isDis ? 'acc-disabled' : ''}">
-            <div class="acc-top">
-              ${hexAvatar(u.username[0].toUpperCase(), false)}
-              <div>
-                <div class="acc-n">${esc(u.username)}</div>
-                <div class="acc-m"><b>MTPROTO</b> · Client</div>
-              </div>
-            </div>
-            <div class="meter">
-              <div class="meter-h"><span>TRAFFIC</span><b>${fmtBytes(u.used_bytes)} / ${u.gb_limit > 0 ? u.gb_limit + ' GB' : '∞'}</b></div>
-              <div class="bar ${u.gb_limit > 0 ? '' : 'inf'}"><i style="width:${pct.toFixed(1)}%"></i></div>
-            </div>
-          </article>`;
-        }
-        const badgeHtml = isDis
-          ? `<span class="pill is-disabled"><i class="dot fire"></i>disable</span>`
-          : `<span class="pill ${onlineCnt ? 'lit' : ''}"><i class="dot ${onlineCnt ? 'lit' : ''}"></i>${onlineCnt ? onlineCnt + ' conns' : 'idle'}</span>`;
-        const primaryUri = (u.links && u.links[0] && u.links[0].uri) || '';
+        const primary = (u.links && u.links[0]) || {};
+        const tgUri = primary.uri || '';
         return `
-        <article class="mod acc ${isDis ? 'acc-disabled' : ''}">
+        <article class="mod acc ${isDis ? 'acc-disabled' : ''}" style="background:rgba(255,255,255,.02)">
           <div class="acc-top">
-            ${hexAvatar(u.username[0].toUpperCase(), !isDis && onlineCnt > 0)}
+            ${hexAvatar((u.username || 'M')[0].toUpperCase(), !isDis)}
             <div>
-              <div class="acc-n">${esc(u.username)} ${badgeHtml} ${u.trial_exp > 0 ? `<span class="pill lit">TRIAL</span>` : ''}</div>
-              <div class="acc-m"><b>MTPROTO</b> · cap <b>${u.ip_limit > 0 ? u.ip_limit + ' Devices' : 'Unlimited'}</b> · ${u.trial_exp > 0 ? 'auto-del' : `exp <b>${esc(u.expiry)}</b>`}</div>
-              <div class="uuid" data-cpmsec="${esc(u.secret)}">${esc(u.secret.slice(0, 16))}… ${ic('copy')}</div>
+              <div class="acc-n">${esc(u.username)} ${isDis ? `<span class="pill is-disabled">disabled</span>` : `<span class="pill lit">active</span>`}</div>
+              <div class="acc-m">Data: <b>${fmtBytes(u.used_bytes)} / ${u.gb_limit > 0 ? u.gb_limit + ' GB' : 'Unlimited'}</b> · Expiry: <b>${daysLeft(u.expiry)}d</b> (${esc(u.expiry)})</div>
             </div>
           </div>
           <div class="meter">
-            <div class="meter-h"><span>TRAFFIC</span><b>${fmtBytes(u.used_bytes)} / ${u.gb_limit > 0 ? u.gb_limit + ' GB' : '∞'}</b></div>
+            <div class="meter-h"><span>DATA USAGE</span><b>${fmtBytes(u.used_bytes)} / ${u.gb_limit > 0 ? u.gb_limit + ' GB' : '∞'}</b></div>
             <div class="bar ${u.gb_limit > 0 ? '' : 'inf'}"><i style="width:${pct.toFixed(1)}%"></i></div>
           </div>
-          <div class="acc-stats">
-            <div class="st"><span>LIVE CONNS</span><b>${onlineCnt}</b></div>
-            <div class="st"><span>LIVE SPEED</span><b>${fmtSpeed(!isDis && onlineCnt > 0 ? u.bps : 0)}</b></div>
-            <div class="st"><span>${u.trial_exp > 0 ? 'TRIAL LEFT' : 'EXPIRY'}</span><b>${u.trial_exp > 0 ? fmtTrialLeft(u.trial_exp) : `${daysLeft(u.expiry)}d`}</b></div>
-          </div>
-          <div class="acc-act">
-            <button class="btn sm btn-flame" data-mlinks="${esc(u.id)}">${ic('qr')}<span>Links &amp; QR</span></button>
-            ${primaryUri && !isDis ? `<a class="btn sm" href="${esc(primaryUri)}" target="_blank" rel="noopener" title="Open in Telegram">${ic('send')}<span>Telegram</span></a>` : ''}
-            ${u.sub_token ? `<button class="btn sm" title="Copy MTProto Subscription Link" data-msub="${esc(u.id)}">${ic('globe')}<span>Sub</span></button>` : ''}
-            <button class="btn sm ${isDis ? 'btn-toggle-on' : 'btn-toggle-off'}" title="${isDis ? 'Enable proxy user' : 'Disable proxy user'}" data-mtoggle="${esc(u.id)}" data-dis="${isDis ? '1' : '0'}">${ic(isDis ? 'check' : 'power')}<span>${isDis ? 'Enable' : 'Disable'}</span></button>
-            <button class="icon-btn sm" title="Edit proxy user" data-medit="${esc(u.id)}">${ic('edit')}</button>
-            <button class="icon-btn sm danger" title="Delete proxy user" data-mdel="${esc(u.id)}">${ic('trash')}</button>
-          </div>
+          ${tgUri && !isViewer ? `
+          <div class="link-row" style="grid-template-columns:1fr auto;margin-top:8px">
+            <div style="min-width:0"><code>${esc(tgUri)}</code></div>
+            <button type="button" class="icon-btn sm" title="Copy Proxy Link" data-cpmtp="${esc(tgUri)}">${ic('copy')}</button>
+          </div>` : ''}
+          ${isViewer ? '' : `
+          <div class="acc-act" style="margin-top:10px">
+            ${tgUri && !isDis ? `<a class="btn sm btn-flame" href="${esc(tgUri)}">${ic('send')}<span>Connect to Telegram</span></a>` : ''}
+            <button type="button" class="btn sm ${isDis ? 'btn-toggle-on' : 'btn-toggle-off'}" data-mtoggle="${esc(u.id)}" data-dis="${isDis ? '1' : '0'}">${ic(isDis ? 'check' : 'power')}<span>${isDis ? 'Enable' : 'Disable'}</span></button>
+            <button type="button" class="icon-btn sm danger" title="Delete Proxy" data-mdel="${esc(u.id)}">${ic('trash')}</button>
+          </div>`}
         </article>`;
-      }).join('')}</div>` : `<div class="mod empty">${ic('shield')}<p>No MTProto proxy accounts yet. Click <b>Create Proxy</b> to generate a Fake-TLS Telegram link.</p></div>`;
+      }).join('')}</div>` : `<div class="empty"><p>No proxy users yet. Click <b>Create Proxy</b> to make a fast Telegram proxy.</p></div>`;
 
       if (!isViewer) {
-        $$('[data-cpmsec]', host).forEach(el => { el.onclick = () => copyText(el.dataset.cpmsec, 'Secret copied'); });
-        $$('[data-mlinks]', host).forEach(b => { b.onclick = () => { const u = mtpItems.find(x => x.id === b.dataset.mlinks); if (u) showMtprotoLinks(u, cfg); }; });
-        $$('[data-msub]', host).forEach(b => { b.onclick = () => { const u = mtpItems.find(x => x.id === b.dataset.msub); if (u) showSubSheet(u, 'MTPROTO'); }; });
+        $$('[data-cpmtp]', host).forEach(b => { b.onclick = () => copyText(b.dataset.cpmtp, 'Proxy link copied'); });
         $$('[data-mtoggle]', host).forEach(b => {
           b.onclick = async () => {
             const nextStatus = b.dataset.dis === '1' ? 'active' : 'disabled';
             try {
               const target = mtpItems.find(x => x.id === b.dataset.mtoggle);
               await api(`/mtproto/${encodeURIComponent(b.dataset.mtoggle)}`, { method: 'PATCH', body: { status: nextStatus } });
-              toast(`${target ? target.username : 'Proxy user'} ${nextStatus === 'disabled' ? 'disabled' : 'enabled'}`);
+              toast(`${target ? target.username : 'Proxy'} ${nextStatus === 'disabled' ? 'disabled' : 'enabled'}`);
               await refreshMtproto();
             } catch (err) { toast(err.message, 'err'); }
           };
         });
-        $$('[data-medit]', host).forEach(b => { b.onclick = () => { const u = mtpItems.find(x => x.id === b.dataset.medit); if (u) openMtprotoForm(u, refreshMtproto); }; });
         $$('[data-mdel]', host).forEach(b => {
           b.onclick = async () => {
             const card = b.closest('.acc');
             try {
               await api(`/mtproto/${encodeURIComponent(b.dataset.mdel)}`, { method: 'DELETE' });
-              toast('MTProto proxy user removed');
+              toast('Proxy deleted');
               await nanoDisintegrate(card);
               mtpItems = mtpItems.filter(x => x.id !== b.dataset.mdel);
               paintMtpCards();
@@ -3297,78 +3174,25 @@
             const res = await api('/settings', { method: 'POST', body: { mtproto: { enabled: wantOn } } });
             if (res.cfg && res.cfg.mtproto) mtp = res.cfg.mtproto;
             mtpEnabled = !!mtp.enabled;
-            toast(mtpEnabled ? 'MTProto Proxy turned ON & started' : 'MTProto Proxy turned OFF & stopped');
+            toast(mtpEnabled ? 'MTProto Proxy ON' : 'MTProto Proxy OFF');
             await refreshMtproto();
           } catch (err) { toast(err.message, 'err'); }
           finally { swHdr.disabled = false; }
         };
       }
-      const swTls = $('#swMtpTls');
-      if (swTls) swTls.onclick = () => { mtpTls = !mtpTls; swTls.classList.toggle('on', mtpTls); };
-      const swSec = $('#swMtpSec');
-      if (swSec) swSec.onclick = () => { mtpSec = !mtpSec; swSec.classList.toggle('on', mtpSec); };
-      $('#mtpForm').onsubmit = async (e) => {
-        e.preventDefault();
-        if (!mtpTls && !mtpSec) { toast('Turn on Fake-TLS or Secure mode', 'err'); return; }
-        const fd = Object.fromEntries(new FormData(e.target).entries());
-        try {
-          await api('/settings', {
-            method: 'POST',
-            body: {
-              mtproto: {
-                enabled: mtpEnabled,
-                port: Number(fd.port || 9443),
-                tls_domain: String(fd.tls_domain || 'www.google.com').trim(),
-                ad_tag: String(fd.ad_tag || '').trim(),
-                conns_per_device: Number(fd.conns_per_device || 8),
-                tls: mtpTls,
-                secure: mtpSec
-              }
-            }
-          });
-          toast('MTProto Proxy settings saved & applied');
-          await refreshMtproto();
-        } catch (err) { toast(err.message, 'err'); }
-      };
-      const btnRst = $('#btnMtpRestart');
-      if (btnRst) {
-        btnRst.onclick = async () => {
-          try {
-            await api('/service/alyan-mtproto/restart', { method: 'POST' });
-            toast('MTProto Proxy restarted');
-            await refreshMtproto();
-          } catch (err) { toast(err.message, 'err'); }
-        };
-      }
     }
 
-    const btnLogs = $('#btnMtpLogs');
-    if (btnLogs) {
-      btnLogs.onclick = async () => {
-        try {
-          const r = await api('/service/alyan-mtproto/logs');
-          openSheet('Logs · alyan-mtproto.service', 'SYSTEMD JOURNAL', `<pre class="term">${esc(r.logs || 'No logs yet.')}</pre>`);
-        } catch (err) { toast(err.message, 'err'); }
-      };
+    if (!isViewer && $('#btnMtpAdd')) {
+      $('#btnMtpAdd').onclick = () => openMtprotoForm(refreshMtproto);
     }
 
-    if (!isViewer) {
-      const addFn = () => openMtprotoForm(null, refreshMtproto);
-      const trFn = () => openTrialForm('mtproto', 'mtproto', refreshMtproto);
-      if ($('#btnMtpAdd')) $('#btnMtpAdd').onclick = addFn;
-      if ($('#btnMtpAddTop')) $('#btnMtpAddTop').onclick = addFn;
-      if ($('#btnMtpTrial')) $('#btnMtpTrial').onclick = trFn;
-      if ($('#btnMtpTrialTop')) $('#btnMtpTrialTop').onclick = trFn;
-    }
-
-    $('#mtpSearch').oninput = (e) => { STATE.searchMtp = e.target.value; paintMtpCards(); };
     paintMtpCards();
 
     STATE.timer = setInterval(async () => {
       if (!STATE.isAlive(tok, 'signals') || document.hidden || mtpBusy || $('.acc.is-disintegrating')) return;
       mtpBusy = true;
       try { await refreshMtproto(); } catch {} finally { mtpBusy = false; }
-    }, 2000);
+    }, 3000);
   }
 
   /* ═════════════════════ 8. LIST (Activity & Event List · 2s Sync) ═════════════════════ */

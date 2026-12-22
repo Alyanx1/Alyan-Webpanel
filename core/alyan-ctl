@@ -1644,7 +1644,7 @@ def mtproto_add(
     username: str,
     days: int = 30,
     gb_limit: float = 0.0,
-    ip_limit: int = 2,
+    ip_limit: int = 0,
     custom_secret: str = "",
     ip: str = "local",
     trial_minutes: int = 0,
@@ -2722,7 +2722,7 @@ def main():
     p_madd.add_argument("--username", required=True)
     p_madd.add_argument("--days", type=int, default=30)
     p_madd.add_argument("--gb-limit", type=float, default=0.0)
-    p_madd.add_argument("--ip-limit", type=int, default=2)
+    p_madd.add_argument("--ip-limit", type=int, default=0)
     p_madd.add_argument("--secret", default="")
     p_madd.add_argument("--trial-minutes", type=int, default=0)
 
