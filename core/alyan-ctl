@@ -287,6 +287,7 @@ def detect_os_and_cpu() -> tuple[str, str, str]:
 DEFAULT_MTPROTO_CFG = {
     "enabled": False,
     "port": 9443,
+    "public_host": "",
     "tls_domain": "www.google.com",
     "ad_tag": "",
     "tls": True,
@@ -310,6 +311,8 @@ def get_mtproto_cfg(conn: sqlite3.Connection) -> dict:
         out["port"] = prt if 1024 <= prt <= 65535 else 9443
     except Exception:
         out["port"] = 9443
+    ph = str(raw.get("public_host") or "").strip().lower().rstrip(".")
+    out["public_host"] = ph if (ph and SAFE_DOMAIN_RE.match(ph)) else ""
     dom = str(raw.get("tls_domain") or "www.google.com").strip().lower().rstrip(".")
     out["tls_domain"] = dom if SAFE_DOMAIN_RE.match(dom) else "www.google.com"
     tag = str(raw.get("ad_tag") or "").strip().lower()
@@ -1622,16 +1625,27 @@ def format_mtproto_row(row: sqlite3.Row, mtp_live: dict, server_ip: str, mtp_cfg
     }
 
 
+def resolve_mtproto_public_host(conn: sqlite3.Connection, mtp_cfg: dict | None = None) -> str:
+    mcfg = mtp_cfg if isinstance(mtp_cfg, dict) else get_mtproto_cfg(conn)
+    ph = str(mcfg.get("public_host") or "").strip().lower()
+    if ph and SAFE_DOMAIN_RE.match(ph):
+        return ph
+    dom = get_setting(conn, "domain", "").strip().lower()
+    if dom and dom != "localhost":
+        return dom
+    return get_setting(conn, "ip", "127.0.0.1")
+
+
 def mtproto_list(conn: sqlite3.Connection, actor_info: dict) -> dict:
     snap = read_live_snapshot()
     mtp_live = snap.get("mtproto_live", {})
     is_viewer = actor_info.get("role") == "viewer"
     cfg = build_cfg_dict(conn)
-    server_ip = cfg.get("ip") or cfg.get("domain") or "127.0.0.1"
     mtp_cfg = cfg["mtproto"]
+    proxy_host = resolve_mtproto_public_host(conn, mtp_cfg)
     rows = conn.execute("SELECT * FROM mtproto_users ORDER BY rowid DESC").fetchall()
     items = [
-        format_mtproto_row(r, mtp_live, server_ip, mtp_cfg, is_viewer)
+        format_mtproto_row(r, mtp_live, proxy_host, mtp_cfg, is_viewer)
         for r in rows
         if can_access_owner(actor_info, r["owner"])
     ]
@@ -1684,8 +1698,8 @@ def mtproto_add(
 
     row = conn.execute("SELECT * FROM mtproto_users WHERE id = ?", (mtp_id,)).fetchone()
     cfg = build_cfg_dict(conn)
-    server_ip = cfg.get("ip") or cfg.get("domain") or "127.0.0.1"
-    return {"item": format_mtproto_row(row, {}, server_ip, cfg["mtproto"]), "cfg": cfg}
+    proxy_host = resolve_mtproto_public_host(conn, cfg["mtproto"])
+    return {"item": format_mtproto_row(row, {}, proxy_host, cfg["mtproto"]), "cfg": cfg}
 
 
 def mtproto_edit(conn: sqlite3.Connection, actor_info: dict, mtp_id: str, payload: dict, ip: str = "local") -> dict:
@@ -1735,8 +1749,8 @@ def mtproto_edit(conn: sqlite3.Connection, actor_info: dict, mtp_id: str, payloa
     snap = read_live_snapshot()
     updated = conn.execute("SELECT * FROM mtproto_users WHERE id = ?", (mtp_id,)).fetchone()
     cfg = build_cfg_dict(conn)
-    server_ip = cfg.get("ip") or cfg.get("domain") or "127.0.0.1"
-    return {"item": format_mtproto_row(updated, snap.get("mtproto_live", {}), server_ip, cfg["mtproto"]), "cfg": cfg}
+    proxy_host = resolve_mtproto_public_host(conn, cfg["mtproto"])
+    return {"item": format_mtproto_row(updated, snap.get("mtproto_live", {}), proxy_host, cfg["mtproto"]), "cfg": cfg}
 
 
 def mtproto_del(conn: sqlite3.Connection, actor_info: dict, mtp_id: str, ip: str = "local") -> dict:
@@ -1920,6 +1934,13 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
             if m_port < 1024 or m_port > 65535 or m_port in RESERVED_INTERNAL_PORTS or m_port == panel_p:
                 raise ValueError("Choose an unreserved MTProto TCP port between 1024 and 65535")
             mtp["port"] = m_port
+        if "public_host" in m_in and m_in["public_host"] is not None:
+            ph = str(m_in["public_host"]).strip().lower().rstrip(".")
+            if ph.startswith(("http://", "https://")):
+                ph = ph.split("://", 1)[1].split("/", 1)[0]
+            if ph and not SAFE_DOMAIN_RE.match(ph):
+                raise ValueError("Proxy domain must be a valid hostname (e.g. proxy.example.com)")
+            mtp["public_host"] = ph
         if m_in.get("tls_domain") is not None and str(m_in.get("tls_domain")).strip():
             dom = str(m_in["tls_domain"]).strip().lower().rstrip(".")
             if dom.startswith(("http://", "https://")):
@@ -2431,8 +2452,8 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
         is_active, reason, exp_ts, days_left, trial_exp = _eval_sub_validity(mrow, today_d, today_s)
         live_entry = snap.get("mtproto_live", {}).get(mrow["id"], {})
         online_cnt = int(live_entry.get("online", 0)) if is_active else 0
-        server_ip = get_setting(conn, "ip", domain)
         mtp_cfg = get_mtproto_cfg(conn)
+        proxy_host = resolve_mtproto_public_host(conn, mtp_cfg)
 
         return {
             "kind": "mtproto",
@@ -2450,11 +2471,11 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
             "trial_exp": trial_exp,
             "days_left": days_left,
             "domain": domain,
-            "server_ip": server_ip,
+            "server_ip": proxy_host,
             "mtproto_port": int(mtp_cfg.get("port") or 9443),
             "location": location,
             "sub_url": f"https://{domain}/sub/{tok}",
-            "links": build_mtproto_links_for_row(mrow, server_ip, mtp_cfg) if is_active else [],
+            "links": build_mtproto_links_for_row(mrow, proxy_host, mtp_cfg) if is_active else [],
         }
 
     raise LookupError("Subscription link not found")

@@ -2923,6 +2923,72 @@
     if (cpBtn) cpBtn.onclick = () => copyText(tgUri, 'Proxy link copied');
   }
 
+  function openMtprotoBranding(mtp, cfg, mtpItems, onSaved = null) {
+    if (!STATE.me || STATE.me.role !== 'super') return;
+    const sampleSec = (mtpItems && mtpItems[0] && mtpItems[0].secret) || '';
+    const vpsEndpoint = `${cfg.ip || '127.0.0.1'}:${mtp.port || 9443}`;
+    openSheet('Host & Telegram Sponsor', 'ALYAN PROXY SERVICE', `
+      <form class="stack" id="mtpBrandForm" autocomplete="off">
+        <label class="field">
+          <span>Proxy Domain (Hides VPS IP)</span>
+          <input name="public_host" value="${esc(mtp.public_host || '')}" placeholder="e.g. proxy.alyan08.com (blank = ${esc(cfg.domain || '')})"/>
+          <small>Point this subdomain in Cloudflare as <b>DNS-Only (Grey Cloud)</b> A-record to your server. Blank uses <code>${esc(cfg.domain || 'panel domain')}</code>.</small>
+        </label>
+        <label class="field">
+          <span>Telegram Sponsor Ad Tag (@MTProxybot · 32-Hex)</span>
+          <input name="ad_tag" maxlength="32" value="${esc(mtp.ad_tag || '')}" placeholder="Paste 32-hex tag from @MTProxybot"/>
+          <small>Shows your Telegram Channel (e.g. <b>Alyan Proxy Service</b> + Logo) at top of Telegram Chats for connected users.</small>
+        </label>
+        <div class="mod" style="padding:12px;background:rgba(255,90,0,.05);border-color:rgba(255,106,0,.25)">
+          <div style="font:700 11px var(--f-display);letter-spacing:.12em;color:var(--amber);margin-bottom:6px">HOW TO GET SPONSOR TAG FROM @MTProxybot</div>
+          <div class="tiny dim" style="line-height:1.55">
+            1. Telegram par Channel banayein (Naam: <b>Alyan Proxy Service</b> + apna Logo).<br/>
+            2. <b>@MTProxybot</b> ko <code>/newproxy</code> bhej kar niche diya Server &amp; Secret dein.<br/>
+            3. Phir <code>/myproxies</code> &rarr; <b>Set promotion</b> par apna <code>@channel</code> dein aur jo 32-hex Tag mile woh upar paste karein.
+          </div>
+          <div class="link-row" style="grid-template-columns:1fr auto;margin-top:8px">
+            <div style="min-width:0"><b>@MTProxybot Server : Port</b><code>${esc(vpsEndpoint)}</code></div>
+            <button type="button" class="icon-btn sm" data-cpb="${esc(vpsEndpoint)}">${ic('copy')}</button>
+          </div>
+          ${sampleSec ? `
+          <div class="link-row" style="grid-template-columns:1fr auto;margin-top:6px">
+            <div style="min-width:0"><b>@MTProxybot Secret (32-hex)</b><code>${esc(sampleSec)}</code></div>
+            <button type="button" class="icon-btn sm" data-cpb="${esc(sampleSec)}">${ic('copy')}</button>
+          </div>` : `<div class="tiny dim" style="margin-top:8px">Tip: Pehle ek proxy user create karein taaki yahan 32-hex Secret copy ho sake.</div>`}
+        </div>
+        <div class="foot">
+          <button type="button" class="btn" id="mtpBrandCancel">Cancel</button>
+          <button type="submit" class="btn btn-flame" id="mtpBrandSave">${ic('check')}<span>Save &amp; Apply</span></button>
+        </div>
+      </form>`);
+    const sh = $('#sheet');
+    $$('[data-cpb]', sh).forEach(b => { b.onclick = () => copyText(b.dataset.cpb, 'Copied'); });
+    $('#mtpBrandCancel', sh).onclick = closeSheet;
+    $('#mtpBrandForm', sh).onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      const btn = $('#mtpBrandSave', sh);
+      btn.disabled = true;
+      try {
+        await api('/settings', {
+          method: 'POST',
+          body: {
+            mtproto: {
+              public_host: String(fd.public_host || '').trim().toLowerCase(),
+              ad_tag: String(fd.ad_tag || '').trim().toLowerCase()
+            }
+          }
+        });
+        toast('Proxy Host & Sponsor saved');
+        closeSheet();
+        if (onSaved) await onSaved();
+      } catch (err) {
+        toast(err.message, 'err');
+        btn.disabled = false;
+      }
+    };
+  }
+
   function openMtprotoForm(onSaved = null) {
     if (STATE.me && STATE.me.role === 'viewer') return;
     openSheet('Create Proxy', 'TELEGRAM MTPROTO PROXY', `
@@ -2997,6 +3063,7 @@
     );
 
     const isRunning = !!mtp.running;
+    const proxyHost = mtp.public_host || cfg.domain || 'localhost';
 
     mountViewHtml(`
       <div class="grid g2">
@@ -3045,11 +3112,12 @@
           </div>
           <div class="chips">
             ${isSuper ? `<button type="button" class="switch ${mtp.enabled ? 'on' : ''}" id="swMtpHeader" title="Turn MTProto Proxy ON / OFF"></button>` : ''}
+            ${isSuper ? `<button type="button" class="btn sm" id="btnMtpBranding">${ic('sliders')}<span>Host &amp; Sponsor</span></button>` : ''}
             ${isViewer ? '' : `<button type="button" class="btn btn-flame sm" id="btnMtpAdd">${ic('plus')}<span>Create Proxy</span></button>`}
           </div>
         </div>
         <div class="sub" style="margin-bottom:14px">
-          Fast Fake-TLS Telegram Proxy · Server <code>${esc(cfg.ip || cfg.domain || '0.0.0.0')}:${esc(mtp.port || 9443)}</code> · Users: <b id="mtpUserCount">${mtpItems.length}</b>
+          Alyan Proxy Service · Host <code id="mtpHostBadge">${esc(proxyHost)}:${esc(mtp.port || 9443)}</code> · Sponsor: <b id="mtpSponsorBadge">${mtp.ad_tag ? 'Active' : 'Not set'}</b> · Users: <b id="mtpUserCount">${mtpItems.length}</b>
         </div>
         <div id="mtpCardHost"></div>
       </section>`);
@@ -3094,13 +3162,17 @@
       if (swHdr) swHdr.classList.toggle('on', mtpEnabled);
       const cntEl = $('#mtpUserCount');
       if (cntEl) cntEl.textContent = String(mtpItems.length);
+      const hEl = $('#mtpHostBadge');
+      if (hEl) hEl.textContent = `${mtp.public_host || cfg.domain || 'localhost'}:${mtp.port || 9443}`;
+      const spEl = $('#mtpSponsorBadge');
+      if (spEl) spEl.textContent = mtp.ad_tag ? 'Active' : 'Not set';
       paintMtpCards();
     };
 
     const paintMtpCards = () => {
       const host = $('#mtpCardHost');
       if (!host) return;
-      const renderKey = `${mtp.port}:${mtp.tls_domain}|` + mtpItems.map(u => `${u.id}:${u.status}:${u.used_bytes}:${u.gb_limit}:${u.expiry}`).join('|');
+      const renderKey = `${mtp.port}:${mtp.tls_domain}:${mtp.public_host || ''}:${mtp.ad_tag || ''}|` + mtpItems.map(u => `${u.id}:${u.status}:${u.used_bytes}:${u.gb_limit}:${u.expiry}`).join('|');
       if (host._lastRenderKey === renderKey) return;
       host._lastRenderKey = renderKey;
 
@@ -3184,6 +3256,9 @@
 
     if (!isViewer && $('#btnMtpAdd')) {
       $('#btnMtpAdd').onclick = () => openMtprotoForm(refreshMtproto);
+    }
+    if (isSuper && $('#btnMtpBranding')) {
+      $('#btnMtpBranding').onclick = () => openMtprotoBranding(mtp, cfg, mtpItems, refreshMtproto);
     }
 
     paintMtpCards();
