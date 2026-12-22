@@ -3100,15 +3100,16 @@
         </section>
 
         <section class="mod">
-          <div class="mod-h"><h3>${ic('terminal')} Interactive Bot Commands</h3><span class="sub">Inline Keyboard Ready</span></div>
+          <div class="mod-h"><h3>${ic('terminal')} Interactive Bot Commands</h3><span class="sub">Full Command Deck</span></div>
           <div class="cmd-list">
-            <div><code>/start</code><span>Open main Alyan Flame inline control panel</span></div>
-            <div><code>/addssh</code><span>Interactive wizard: username, password, days, GB &amp; IP limit + /alyan payload</span></div>
-            <div><code>/delssh</code><span>Delete or lock an SSH account immediately</span></div>
-            <div><code>/renewssh</code><span>Extend expiry days or reset data quota</span></div>
-            <div><code>/users</code><span>List all SSH accounts with live online IP counts</span></div>
-            <div><code>/status</code><span>Live CPU, RAM, bandwidth, SSL &amp; daemon health</span></div>
-            <div><code>/restart</code><span>Restart HAProxy, Nginx, Dropbear or WS-Proxy</span></div>
+            <div><code>/start</code><span>Open main Alyan Command Deck (SSH · Xray · ZiVPN · MTProto · Chat)</span></div>
+            <div><code>/trial</code><span>1-Tap quick trial generator (30m · 1h · 2h · 6h) for all protocols</span></div>
+            <div><code>/ssh</code><span>SSH / WS accounts: preset create, search, renew, reset GB &amp; ticket</span></div>
+            <div><code>/xray</code><span>VLESS / VMess / Trojan clients: manage, toggle, renew &amp; links</span></div>
+            <div><code>/zivpn</code><span>ZiVPN UDP accounts, ON/OFF service toggle &amp; OBFS config</span></div>
+            <div><code>/mtproto</code><span>MTProto proxies with direct Connect-in-Telegram button</span></div>
+            <div><code>/chat</code><span>Read &amp; reply to client Support Chat messages from Telegram</span></div>
+            <div><code>/status</code><span>Live CPU, RAM, network speed, SSL &amp; all 10 daemon metrics</span></div>
           </div>
         </section>
       </div>
