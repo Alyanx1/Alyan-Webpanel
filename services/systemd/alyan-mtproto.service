@@ -1,0 +1,30 @@
+[Unit]
+Description=Alyan Telegram MTProto Proxy (Fake-TLS Engine)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/alyan/mtproto.json
+
+[Service]
+Type=simple
+User=_alyanmtp
+Group=_alyanmtp
+WorkingDirectory=/opt/alyan/runtime
+ExecStart=/opt/alyan/runtime/alyan-mtproto /etc/alyan/mtproto.json
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=always
+RestartSec=3
+RestartPreventExitStatus=2
+LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

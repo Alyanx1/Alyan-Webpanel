@@ -42,27 +42,31 @@ DB_PATH = VAR_DIR / "alyan.db"
 LIVE_SNAP = Path("/run/alyan-live.json")
 SSL_CACHE = Path("/run/alyan-ssl-cache.json")
 BOT_CONF = ETC_DIR / "bot.json"
+MTPROTO_CONF = ETC_DIR / "mtproto.json"
+MTPROTO_METRICS_PORT = 9785
 BANNER_FILE = ETC_DIR / "banner.txt"
 CREDS_FILE = ETC_DIR / "credentials.txt"
 
 SAFE_USER_RE = re.compile(r"^[A-Za-z0-9_-]{1,31}$")
 SAFE_DOMAIN_RE = re.compile(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
+SAFE_HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
 RESERVED_USERS = {
     "root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail",
     "news", "uucp", "proxy", "www-data", "backup", "list", "irc", "gnats",
     "nobody", "systemd-network", "systemd-resolve", "messagebus", "sshd",
-    "haproxy", "nginx", "dropbear", "ubuntu", "debian", "_alyanpanel",
+    "haproxy", "nginx", "dropbear", "ubuntu", "debian", "_alyanpanel", "_alyanmtp",
 }
 
 MANAGED_SERVICES = [
-    ("haproxy",     "HAProxy Flame Router", "Public 80 / 443 Multiplexer"),
-    ("nginx",       "Nginx Router & TLS",   "WS / gRPC / Panel HTTPS"),
-    ("dropbear",    "Dropbear SSH",         "Direct Tunnel Ports 109 / 143"),
-    ("alyan-wsd",   "Alyan WS-Proxy",       "GET /alyan 101 + Real-IP Bridge"),
-    ("xray",        "Xray-Core Multi-Engine", "VLESS · VMess · Trojan · XHTTP"),
-    ("alyan-guard", "Alyan Guard",          "GB Quota · Expiry · IP Enforcer"),
-    ("alyan-bot",   "Telegram Bot",         "Full User & Server Control"),
-    ("alyan-panel", "Alyan Webpanel",       "FastAPI Command Deck"),
+    ("haproxy",       "HAProxy Flame Router", "Public 80 / 443 Multiplexer"),
+    ("nginx",         "Nginx Router & TLS",   "WS / gRPC / Panel HTTPS"),
+    ("dropbear",      "Dropbear SSH",         "Direct Tunnel Ports 109 / 143"),
+    ("alyan-wsd",     "Alyan WS-Proxy",       "GET /alyan 101 + Real-IP Bridge"),
+    ("xray",          "Xray-Core Multi-Engine", "VLESS · VMess · Trojan · XHTTP"),
+    ("alyan-guard",   "Alyan Guard",          "GB Quota · Expiry · IP Enforcer"),
+    ("alyan-bot",     "Telegram Bot",         "Full User & Server Control"),
+    ("alyan-mtproto", "Telegram MTProxy",     "Fake-TLS MTProto Proxy"),
+    ("alyan-panel",   "Alyan Webpanel",       "FastAPI Command Deck"),
 ]
 
 
@@ -89,8 +93,10 @@ def new_sub_token(conn: sqlite3.Connection) -> str:
     for _ in range(32):
         tok = "".join(secrets.choice(alphabet) for _ in range(14))
         clash = conn.execute(
-            "SELECT 1 FROM ssh_users WHERE sub_token = ? UNION SELECT 1 FROM xray_users WHERE sub_token = ?",
-            (tok, tok),
+            "SELECT 1 FROM ssh_users WHERE sub_token = ? "
+            "UNION SELECT 1 FROM xray_users WHERE sub_token = ? "
+            "UNION SELECT 1 FROM mtproto_users WHERE sub_token = ?",
+            (tok, tok, tok),
         ).fetchone()
         if not clash:
             return tok
@@ -143,6 +149,20 @@ def get_db() -> sqlite3.Connection:
             owner      TEXT NOT NULL DEFAULT 'admin',
             created    TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS mtproto_users (
+            id         TEXT PRIMARY KEY,
+            username   TEXT NOT NULL,
+            secret     TEXT NOT NULL,
+            used_bytes INTEGER NOT NULL DEFAULT 0,
+            gb_limit   REAL NOT NULL DEFAULT 0,
+            ip_limit   INTEGER NOT NULL DEFAULT 2,
+            expiry     TEXT NOT NULL,
+            status     TEXT NOT NULL DEFAULT 'active',
+            owner      TEXT NOT NULL DEFAULT 'admin',
+            created    TEXT NOT NULL,
+            sub_token  TEXT NOT NULL DEFAULT '',
+            trial_exp  INTEGER NOT NULL DEFAULT 0
+        );
         CREATE TABLE IF NOT EXISTS audit_log (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
             created_at TEXT NOT NULL,
@@ -174,7 +194,7 @@ def get_db() -> sqlite3.Connection:
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN trial_exp INTEGER NOT NULL DEFAULT 0")
         if tbl == "ssh_users" and "dynamic_banner" not in cols:
             conn.execute("ALTER TABLE ssh_users ADD COLUMN dynamic_banner INTEGER NOT NULL DEFAULT 0")
-    for tbl, pk in (("ssh_users", "username"), ("xray_users", "uuid")):
+    for tbl, pk in (("ssh_users", "username"), ("xray_users", "uuid"), ("mtproto_users", "id")):
         missing = conn.execute(f"SELECT {pk} FROM {tbl} WHERE sub_token IS NULL OR sub_token = ''").fetchall()
         for mr in missing:
             conn.execute(f"UPDATE {tbl} SET sub_token = ? WHERE {pk} = ?", (new_sub_token(conn), mr[0]))
@@ -264,10 +284,194 @@ def detect_os_and_cpu() -> tuple[str, str, str]:
     return os_name, kernel, f"{cpu_model} · {cores} vCPU"
 
 
+DEFAULT_MTPROTO_CFG = {
+    "enabled": False,
+    "port": 9443,
+    "tls_domain": "www.google.com",
+    "ad_tag": "",
+    "tls": True,
+    "secure": False,
+    "conns_per_device": 8,
+}
+
+
+def get_mtproto_cfg(conn: sqlite3.Connection) -> dict:
+    raw = {}
+    try:
+        raw = json.loads(get_setting(conn, "mtproto_json", "{}"))
+    except Exception:
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    out = dict(DEFAULT_MTPROTO_CFG)
+    out["enabled"] = bool(raw.get("enabled", False))
+    try:
+        prt = int(raw.get("port") or 9443)
+        out["port"] = prt if 1024 <= prt <= 65535 else 9443
+    except Exception:
+        out["port"] = 9443
+    dom = str(raw.get("tls_domain") or "www.google.com").strip().lower().rstrip(".")
+    out["tls_domain"] = dom if SAFE_DOMAIN_RE.match(dom) else "www.google.com"
+    tag = str(raw.get("ad_tag") or "").strip().lower()
+    out["ad_tag"] = tag if SAFE_HEX32_RE.match(tag) else ""
+    out["tls"] = bool(raw.get("tls", True))
+    out["secure"] = bool(raw.get("secure", False))
+    if not out["tls"] and not out["secure"]:
+        out["tls"] = True
+    try:
+        cpd = int(raw.get("conns_per_device") or 8)
+        out["conns_per_device"] = max(1, min(64, cpd))
+    except Exception:
+        out["conns_per_device"] = 8
+    return out
+
+
+def ensure_mtproto_system_user() -> None:
+    try:
+        subprocess.run(["id", "-u", "_alyanmtp"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    except Exception:
+        subprocess.run(
+            ["useradd", "-r", "-s", "/usr/sbin/nologin", "-d", "/nonexistent", "_alyanmtp"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def _open_ufw_tcp_port(port: int) -> None:
+    try:
+        st = subprocess.check_output(["ufw", "status"], text=True, stderr=subprocess.DEVNULL, timeout=4)
+        if "Status: active" in st:
+            subprocess.run(["ufw", "allow", f"{int(port)}/tcp"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except Exception:
+        pass
+
+
+def clean_mtproto_secret(value: str = "") -> str:
+    s = (value or "").strip().lower()
+    if not s:
+        return secrets.token_hex(16)
+    if len(s) >= 34 and s[:2] in ("dd", "ee") and SAFE_HEX32_RE.match(s[2:34]):
+        s = s[2:34]
+    if not SAFE_HEX32_RE.match(s):
+        raise ValueError("MTProto secret must be 32 hex characters (0-9, a-f)")
+    return s
+
+
+def sync_mtproto_config(conn: sqlite3.Connection, apply_service: bool = True, force_restart: bool = False) -> None:
+    cfg = get_mtproto_cfg(conn)
+    ensure_mtproto_system_user()
+    ETC_DIR.mkdir(parents=True, exist_ok=True)
+
+    today_d = dt.date.today()
+    today_s = today_d.isoformat()
+    rows = conn.execute("SELECT * FROM mtproto_users ORDER BY rowid ASC").fetchall()
+
+    users: dict[str, str] = {}
+    conns: dict[str, int] = {}
+    ips: dict[str, int] = {}
+    for r in rows:
+        ok, _, _, _, _ = _eval_sub_validity(r, today_d, today_s)
+        if not ok:
+            continue
+        sec = str(r["secret"] or "").strip().lower()
+        if not SAFE_HEX32_RE.match(sec):
+            continue
+        uid = r["id"]
+        users[uid] = sec
+        iplim = max(0, int(r["ip_limit"] or 0))
+        if iplim > 0:
+            ips[uid] = iplim
+            conns[uid] = iplim * int(cfg["conns_per_device"])
+
+    if not users:
+        idle = get_setting(conn, "mtproto_idle_secret", "")
+        if not SAFE_HEX32_RE.match(idle):
+            idle = secrets.token_hex(16)
+            set_setting(conn, "mtproto_idle_secret", idle)
+            conn.commit()
+        users = {"_idle": idle}
+
+    pub_ip = get_setting(conn, "ip", "")
+    new_conf = {
+        "PORT": int(cfg["port"]),
+        "USERS": users,
+        "MODES": {"classic": False, "secure": bool(cfg["secure"]), "tls": bool(cfg["tls"])},
+        "TLS_DOMAIN": cfg["tls_domain"],
+        "AD_TAG": cfg["ad_tag"],
+        "USER_MAX_TCP_CONNS": conns,
+        "USER_MAX_UNIQUE_IPS": ips,
+        "PUBLIC_IP": pub_ip,
+        "PREFER_IPV6": False,
+        "LISTEN_ADDR_IPV4": "0.0.0.0",
+        "LISTEN_ADDR_IPV6": None,
+        "METRICS_PORT": MTPROTO_METRICS_PORT,
+        "METRICS_LISTEN_ADDR_IPV4": "127.0.0.1",
+        "METRICS_LISTEN_ADDR_IPV6": None,
+        "METRICS_WHITELIST": ["127.0.0.1"],
+        "STATS_PRINT_PERIOD": 86400,
+    }
+
+    old_conf = {}
+    if MTPROTO_CONF.exists():
+        try:
+            old_conf = json.loads(MTPROTO_CONF.read_text(encoding="utf-8"))
+        except Exception:
+            old_conf = {}
+
+    need_restart = force_restart or (
+        old_conf.get("PORT") != new_conf["PORT"]
+        or old_conf.get("TLS_DOMAIN") != new_conf["TLS_DOMAIN"]
+        or old_conf.get("MODES") != new_conf["MODES"]
+        or old_conf.get("AD_TAG") != new_conf["AD_TAG"]
+    )
+    if not need_restart:
+        old_u = old_conf.get("USERS") if isinstance(old_conf.get("USERS"), dict) else {}
+        for k, v in old_u.items():
+            if k not in users or users[k] != v:
+                need_restart = True
+                break
+
+    rendered = json.dumps(new_conf, indent=2) + "\n"
+    changed = True
+    try:
+        if MTPROTO_CONF.exists() and MTPROTO_CONF.read_text(encoding="utf-8") == rendered:
+            changed = False
+    except Exception:
+        pass
+
+    if changed:
+        tmp = MTPROTO_CONF.with_suffix(".tmp")
+        tmp.write_text(rendered, encoding="utf-8")
+        os.chmod(tmp, 0o640)
+        try:
+            import grp
+            os.chown(tmp, 0, grp.getgrnam("_alyanmtp").gr_gid)
+        except Exception:
+            os.chmod(tmp, 0o644)
+        tmp.replace(MTPROTO_CONF)
+
+    if not apply_service:
+        return
+
+    if cfg["enabled"]:
+        _open_ufw_tcp_port(int(cfg["port"]))
+        subprocess.run(["systemctl", "enable", "alyan-mtproto"], stderr=subprocess.DEVNULL)
+        is_up = subprocess.run(["systemctl", "is-active", "--quiet", "alyan-mtproto"]).returncode == 0
+        if not is_up or need_restart:
+            subprocess.run(["systemctl", "restart", "alyan-mtproto"], stderr=subprocess.DEVNULL)
+        elif changed:
+            subprocess.run(["systemctl", "reload", "alyan-mtproto"], stderr=subprocess.DEVNULL)
+    else:
+        subprocess.run(["systemctl", "stop", "alyan-mtproto"], stderr=subprocess.DEVNULL)
+        subprocess.run(["systemctl", "disable", "alyan-mtproto"], stderr=subprocess.DEVNULL)
+
+
 def build_cfg_dict(conn: sqlite3.Connection) -> dict:
     os_name, kernel, cpu_model = detect_os_and_cpu()
     bot = json.loads(get_setting(conn, "bot_json", '{"enabled":false,"token":"","admin_id":"","alerts":true}'))
     sec = json.loads(get_setting(conn, "security_json", '{"twofa_enabled":false,"login_alerts":true,"master_hash":""}'))
+    mtp = get_mtproto_cfg(conn)
+    mtp["running"] = subprocess.run(["systemctl", "is-active", "--quiet", "alyan-mtproto"]).returncode == 0
     return {
         "domain": get_setting(conn, "domain", "localhost"),
         "panel_port": int(get_setting(conn, "panel_port", "8443")),
@@ -284,6 +488,7 @@ def build_cfg_dict(conn: sqlite3.Connection) -> dict:
         "banner_static": get_setting(conn, "banner_static", banner_sync.OLD_STATIC_DEFAULT_BANNER),
         "banner_dynamic": get_setting(conn, "banner_dynamic", "1") != "0",
         "bot": bot,
+        "mtproto": mtp,
         "security": {
             "twofa_enabled": bool(sec.get("twofa_enabled", False)),
             "login_alerts": bool(sec.get("login_alerts", True)),
@@ -520,6 +725,7 @@ def render_all_configs(conn: sqlite3.Connection, reload_daemons: bool = False):
         )
 
     sync_xray_config(conn, reload_service=reload_daemons)
+    sync_mtproto_config(conn, apply_service=reload_daemons)
 
     if reload_daemons:
         subprocess.run(["systemctl", "daemon-reload"], stderr=subprocess.DEVNULL)
@@ -645,7 +851,8 @@ def check_write_permission(conn: sqlite3.Connection, actor_info: dict, creating:
             owner = actor_info["username"]
             c_ssh = conn.execute("SELECT COUNT(*) AS c FROM ssh_users WHERE owner = ?", (owner,)).fetchone()["c"]
             c_xry = conn.execute("SELECT COUNT(*) AS c FROM xray_users WHERE owner = ?", (owner,)).fetchone()["c"]
-            if (c_ssh + c_xry) >= max_acc:
+            c_mtp = conn.execute("SELECT COUNT(*) AS c FROM mtproto_users WHERE owner = ?", (owner,)).fetchone()["c"]
+            if (c_ssh + c_xry + c_mtp) >= max_acc:
                 raise PermissionError(f"Reseller quota reached ({max_acc} accounts maximum)")
 
 
@@ -814,7 +1021,7 @@ def collect_services() -> list[dict]:
     return result
 
 
-def collect_listening_ports(panel_port: int = 8443) -> list[dict]:
+def collect_listening_ports(panel_port: int = 8443, mtproto_port: int = 9443) -> list[dict]:
     role_map = {
         22: "OpenSSH Direct",
         80: "HTTP · ACME · WS /alyan · Xray",
@@ -822,11 +1029,13 @@ def collect_listening_ports(panel_port: int = 8443) -> list[dict]:
         143: "Dropbear Direct Tunnel",
         443: "TLS Multiplexer (SSH/WS/Xray)",
         panel_port: "Alyan Webpanel HTTPS",
+        mtproto_port: "Telegram MTProto Proxy",
         2095: "Alyan WS-Proxy (/alyan)",
         4443: "HAProxy TLS Offload",
         7700: "FastAPI Uvicorn Core",
         8880: "Nginx ACME & Landing Router",
         8884: "Nginx Edge Landing",
+        MTPROTO_METRICS_PORT: "MTProxy Metrics API",
         10085: "Xray Stats API",
         20001: "Xray VLESS WS",
         20002: "Xray VMess WS",
@@ -890,6 +1099,14 @@ def build_overview_payload(conn: sqlite3.Connection, actor_info: dict) -> dict:
         if r["status"] == "active"
     )
 
+    mtp_rows = [r for r in conn.execute("SELECT id, owner, status FROM mtproto_users").fetchall() if can_access_owner(actor_info, r["owner"])]
+    mtp_live = snap.get("mtproto_live", {})
+    mtp_online = sum(
+        int(mtp_live.get(r["id"], {}).get("online", 0))
+        for r in mtp_rows
+        if r["status"] == "active"
+    )
+
     cpu_pct = int(snap.get("cpu_pct", inst["cpu_pct"]))
     ram_pct = int(snap.get("ram_pct", inst["ram_pct"]))
     hist = snap.get("hist") or {
@@ -920,6 +1137,8 @@ def build_overview_payload(conn: sqlite3.Connection, actor_info: dict) -> dict:
         "ssh_online": ssh_online,
         "xray_total": len(xray_rows),
         "xray_online": xray_online,
+        "mtproto_total": len(mtp_rows),
+        "mtproto_online": mtp_online,
         "services": svcs,
         "cfg": cfg,
         "hist": hist,
@@ -958,6 +1177,10 @@ def service_action(conn: sqlite3.Connection, actor_info: dict, svc_id: str, acti
         stack = ["dropbear", "alyan-wsd", "nginx", "haproxy", "alyan-guard"]
         if bot_cfg.get("enabled"):
             stack.append("alyan-bot")
+        mtp_cfg = get_mtproto_cfg(conn)
+        if mtp_cfg.get("enabled"):
+            sync_mtproto_config(conn, apply_service=False)
+            stack.append("alyan-mtproto")
         for s in stack:
             subprocess.run(["systemctl", "restart", s], stderr=subprocess.DEVNULL)
         add_audit(conn, actor_info["username"], "svc_restart_all", "Full tunneling stack restarted", ip)
@@ -973,6 +1196,22 @@ def service_action(conn: sqlite3.Connection, actor_info: dict, svc_id: str, acti
             stderr=subprocess.DEVNULL,
         )
         return {"ok": True, "services": collect_services()}
+
+    if svc_id == "alyan-mtproto":
+        mtp_cfg = get_mtproto_cfg(conn)
+        if action in ("start", "restart"):
+            mtp_cfg["enabled"] = True
+            set_setting(conn, "mtproto_json", json.dumps(mtp_cfg))
+            conn.commit()
+            sync_mtproto_config(conn, apply_service=True, force_restart=(action == "restart"))
+        elif action == "stop":
+            mtp_cfg["enabled"] = False
+            set_setting(conn, "mtproto_json", json.dumps(mtp_cfg))
+            conn.commit()
+            sync_mtproto_config(conn, apply_service=True)
+        add_audit(conn, actor_info["username"], f"svc_{action}", svc_id, ip)
+        conn.commit()
+        return {"ok": True, "services": collect_services(), "cfg": build_cfg_dict(conn)}
 
     subprocess.run(["systemctl", action, svc_id], stderr=subprocess.DEVNULL)
     add_audit(conn, actor_info["username"], f"svc_{action}", svc_id, ip)
@@ -1329,8 +1568,195 @@ def xray_del(conn: sqlite3.Connection, actor_info: dict, uuid_key: str, ip: str 
     return {"ok": True}
 
 
+# ─── Telegram MTProto Proxy Accounts ─────────────────────────────────────────
+def build_mtproto_links_for_row(row: sqlite3.Row, server_ip: str, mtp_cfg: dict) -> list[dict]:
+    secret = str(row["secret"] or "").strip().lower()
+    host = (server_ip or "").strip() or "127.0.0.1"
+    port = int(mtp_cfg.get("port") or 9443)
+    tls_domain = str(mtp_cfg.get("tls_domain") or "www.google.com").strip().lower()
+    links: list[dict] = []
+    if mtp_cfg.get("tls", True):
+        full_sec = f"ee{secret}{tls_domain.encode('utf-8').hex()}"
+        qs = urllib.parse.urlencode({"server": host, "port": port, "secret": full_sec})
+        links.append({
+            "name": f"Fake-TLS ({tls_domain})",
+            "tag": "Recommended",
+            "mode": "tls",
+            "secret": full_sec,
+            "uri": f"tg://proxy?{qs}",
+            "web_uri": f"https://t.me/proxy?{qs}",
+        })
+    if mtp_cfg.get("secure", False) or not links:
+        full_sec = f"dd{secret}"
+        qs = urllib.parse.urlencode({"server": host, "port": port, "secret": full_sec})
+        links.append({
+            "name": "Secure Padding (dd)",
+            "tag": "Standard" if links else "Active",
+            "mode": "secure",
+            "secret": full_sec,
+            "uri": f"tg://proxy?{qs}",
+            "web_uri": f"https://t.me/proxy?{qs}",
+        })
+    return links
+
+
+def format_mtproto_row(row: sqlite3.Row, mtp_live: dict, server_ip: str, mtp_cfg: dict, is_viewer: bool = False) -> dict:
+    live = mtp_live.get(row["id"], {})
+    is_dis = row["status"] == "disabled"
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "secret": "••••••••••••••••••••••••••••••••" if is_viewer else row["secret"],
+        "used_bytes": int(row["used_bytes"]),
+        "gb_limit": float(row["gb_limit"]),
+        "ip_limit": 0 if is_viewer else int(row["ip_limit"]),
+        "online": 0 if (is_dis or is_viewer) else int(live.get("online", 0)),
+        "ips": [] if (is_dis or is_viewer) else list(live.get("ips", [])),
+        "bps": 0 if (is_dis or is_viewer) else int(live.get("bps", 0)),
+        "expiry": row["expiry"],
+        "status": row["status"],
+        "owner": row["owner"],
+        "sub_token": "" if is_viewer else (row["sub_token"] if "sub_token" in row.keys() else ""),
+        "trial_exp": int(row["trial_exp"]) if "trial_exp" in row.keys() and row["trial_exp"] else 0,
+        "links": [] if is_viewer else build_mtproto_links_for_row(row, server_ip, mtp_cfg),
+    }
+
+
+def mtproto_list(conn: sqlite3.Connection, actor_info: dict) -> dict:
+    snap = read_live_snapshot()
+    mtp_live = snap.get("mtproto_live", {})
+    is_viewer = actor_info.get("role") == "viewer"
+    cfg = build_cfg_dict(conn)
+    server_ip = cfg.get("ip") or cfg.get("domain") or "127.0.0.1"
+    mtp_cfg = cfg["mtproto"]
+    rows = conn.execute("SELECT * FROM mtproto_users ORDER BY rowid DESC").fetchall()
+    items = [
+        format_mtproto_row(r, mtp_live, server_ip, mtp_cfg, is_viewer)
+        for r in rows
+        if can_access_owner(actor_info, r["owner"])
+    ]
+    return {"items": items, "cfg": cfg}
+
+
+def mtproto_add(
+    conn: sqlite3.Connection,
+    actor_info: dict,
+    username: str,
+    days: int = 30,
+    gb_limit: float = 0.0,
+    ip_limit: int = 2,
+    custom_secret: str = "",
+    ip: str = "local",
+    trial_minutes: int = 0,
+) -> dict:
+    check_write_permission(conn, actor_info, creating=True)
+    u = validate_username(username)
+    if conn.execute("SELECT 1 FROM mtproto_users WHERE LOWER(username) = LOWER(?)", (u,)).fetchone():
+        raise ValueError(f"MTProto proxy user '{u}' already exists")
+
+    sec = clean_mtproto_secret(custom_secret)
+    if conn.execute("SELECT 1 FROM mtproto_users WHERE secret = ?", (sec,)).fetchone():
+        raise ValueError("MTProto secret already in use")
+
+    t_mins = max(0, int(trial_minutes or 0))
+    if t_mins > 0:
+        trial_exp = int(time.time()) + (t_mins * 60)
+        exp_date = dt.datetime.fromtimestamp(trial_exp).date().isoformat()
+    else:
+        trial_exp = 0
+        exp_date = (dt.date.today() + dt.timedelta(days=max(1, int(days)))).isoformat()
+
+    mtp_id = f"mtp_{secrets.token_hex(6)}"
+    today = dt.date.today().isoformat()
+    owner = actor_info["username"]
+    sub_tok = new_sub_token(conn)
+    conn.execute(
+        """
+        INSERT INTO mtproto_users (id, username, secret, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token, trial_exp)
+        VALUES (?, ?, ?, 0, ?, ?, ?, 'active', ?, ?, ?, ?)
+        """,
+        (mtp_id, u, sec, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today, sub_tok, trial_exp),
+    )
+    audit_msg = f"user={u} trial={t_mins}m" if t_mins > 0 else f"user={u}"
+    add_audit(conn, owner, "mtproto_trial" if t_mins > 0 else "mtproto_create", audit_msg, ip)
+    conn.commit()
+    sync_mtproto_config(conn, apply_service=True)
+
+    row = conn.execute("SELECT * FROM mtproto_users WHERE id = ?", (mtp_id,)).fetchone()
+    cfg = build_cfg_dict(conn)
+    server_ip = cfg.get("ip") or cfg.get("domain") or "127.0.0.1"
+    return {"item": format_mtproto_row(row, {}, server_ip, cfg["mtproto"]), "cfg": cfg}
+
+
+def mtproto_edit(conn: sqlite3.Connection, actor_info: dict, mtp_id: str, payload: dict, ip: str = "local") -> dict:
+    check_write_permission(conn, actor_info, creating=False)
+    row = conn.execute("SELECT * FROM mtproto_users WHERE id = ?", (mtp_id,)).fetchone()
+    if not row:
+        raise ValueError("MTProto proxy user not found")
+    if not can_access_owner(actor_info, row["owner"]):
+        raise PermissionError("Access denied to this MTProto proxy user")
+
+    new_u = validate_username(payload["username"]) if payload.get("username") else row["username"]
+    if new_u.lower() != row["username"].lower():
+        if conn.execute("SELECT 1 FROM mtproto_users WHERE LOWER(username) = LOWER(?) AND id != ?", (new_u, mtp_id)).fetchone():
+            raise ValueError(f"MTProto proxy user '{new_u}' already exists")
+
+    new_sec = row["secret"]
+    if payload.get("regenerate_secret"):
+        new_sec = secrets.token_hex(16)
+    elif payload.get("secret"):
+        new_sec = clean_mtproto_secret(str(payload["secret"]))
+    if new_sec != row["secret"]:
+        if conn.execute("SELECT 1 FROM mtproto_users WHERE secret = ? AND id != ?", (new_sec, mtp_id)).fetchone():
+            raise ValueError("MTProto secret already in use")
+
+    expiry = row["expiry"]
+    if payload.get("days") not in (None, ""):
+        expiry = (dt.date.today() + dt.timedelta(days=max(1, int(float(payload["days"]))))).isoformat()
+
+    gb_lim = float(payload["gb_limit"]) if payload.get("gb_limit") not in (None, "") else float(row["gb_limit"])
+    ip_lim = int(float(payload["ip_limit"])) if payload.get("ip_limit") not in (None, "") else int(row["ip_limit"])
+    used_b = 0 if payload.get("reset_quota") else int(row["used_bytes"])
+    status = payload["status"] if payload.get("status") in ("active", "disabled") else row["status"]
+
+    conn.execute(
+        """
+        UPDATE mtproto_users
+           SET username = ?, secret = ?, used_bytes = ?, gb_limit = ?, ip_limit = ?, expiry = ?, status = ?
+         WHERE id = ?
+        """,
+        (new_u, new_sec, used_b, max(0.0, gb_lim), max(0, ip_lim), expiry, status, mtp_id),
+    )
+    act_tag = f"mtproto_{status}" if payload.get("status") else "mtproto_edit"
+    add_audit(conn, actor_info["username"], act_tag, f"user={new_u}", ip)
+    conn.commit()
+    sync_mtproto_config(conn, apply_service=True)
+
+    snap = read_live_snapshot()
+    updated = conn.execute("SELECT * FROM mtproto_users WHERE id = ?", (mtp_id,)).fetchone()
+    cfg = build_cfg_dict(conn)
+    server_ip = cfg.get("ip") or cfg.get("domain") or "127.0.0.1"
+    return {"item": format_mtproto_row(updated, snap.get("mtproto_live", {}), server_ip, cfg["mtproto"]), "cfg": cfg}
+
+
+def mtproto_del(conn: sqlite3.Connection, actor_info: dict, mtp_id: str, ip: str = "local") -> dict:
+    check_write_permission(conn, actor_info, creating=False)
+    row = conn.execute("SELECT * FROM mtproto_users WHERE id = ?", (mtp_id,)).fetchone()
+    if not row:
+        raise ValueError("MTProto proxy user not found")
+    if not can_access_owner(actor_info, row["owner"]):
+        raise PermissionError("Access denied to this MTProto proxy user")
+
+    conn.execute("DELETE FROM mtproto_users WHERE id = ?", (mtp_id,))
+    conn.execute("DELETE FROM support_messages WHERE thread_id = ?", (f"mtproto:{mtp_id}",))
+    add_audit(conn, actor_info["username"], "mtproto_delete", f"user={row['username']}", ip)
+    conn.commit()
+    sync_mtproto_config(conn, apply_service=True)
+    return {"ok": True}
+
+
 # ─── System Settings, Bot, Wire-Speed Stack Repair & Init ────────────────────
-RESERVED_INTERNAL_PORTS = {22, 80, 109, 143, 443, 2095, 4443, 7700, 8880, 8884, 10085, 20001, 20002, 20003, 20004, 20005}
+RESERVED_INTERNAL_PORTS = {22, 80, 109, 143, 443, 2095, 4443, 7700, 8880, 8884, 9785, 10085, 20001, 20002, 20003, 20004, 20005}
 
 
 def ensure_self_signed_ssl(domain: str):
@@ -1388,6 +1814,7 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
                 conn.execute("UPDATE admins SET username = ? WHERE username = ?", (new_u, target_admin))
                 conn.execute("UPDATE ssh_users SET owner = ? WHERE owner = ?", (new_u, target_admin))
                 conn.execute("UPDATE xray_users SET owner = ? WHERE owner = ?", (new_u, target_admin))
+                conn.execute("UPDATE mtproto_users SET owner = ? WHERE owner = ?", (new_u, target_admin))
                 conn.execute("UPDATE audit_log SET actor = ? WHERE actor = ?", (new_u, target_admin))
                 add_audit(conn, uname, "username_change", f"old={target_admin} new={new_u}", ip)
                 actual_user = new_u
@@ -1406,7 +1833,7 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
             add_audit(conn, uname, "password_change", f"user={actual_user}", ip)
 
     # Global server mutations require Super Admin
-    server_keys = {"domain", "panel_port", "ssl_renew", "banner", "banner_static", "banner_dynamic", "banner_dynamic_users", "bot", "security", "maint"}
+    server_keys = {"domain", "panel_port", "ssl_renew", "banner", "banner_static", "banner_dynamic", "banner_dynamic_users", "bot", "mtproto", "security", "maint"}
     if any(k in payload for k in server_keys) and not is_super:
         raise PermissionError("Only Super Admins may modify global server settings")
 
@@ -1478,6 +1905,51 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
             subprocess.run(["systemctl", "stop", "alyan-bot"], stderr=subprocess.DEVNULL)
             subprocess.run(["systemctl", "disable", "alyan-bot"], stderr=subprocess.DEVNULL)
         add_audit(conn, uname, "bot_config", f"enabled={bool(bot.get('enabled'))}", ip)
+
+    if isinstance(payload.get("mtproto"), dict):
+        m_in = payload["mtproto"]
+        mtp = get_mtproto_cfg(conn)
+        if "enabled" in m_in:
+            mtp["enabled"] = bool(m_in["enabled"])
+        if m_in.get("port") not in (None, ""):
+            try:
+                m_port = int(m_in["port"])
+            except Exception:
+                raise ValueError("MTProto port must be a valid number")
+            panel_p = int(get_setting(conn, "panel_port", "8443"))
+            if m_port < 1024 or m_port > 65535 or m_port in RESERVED_INTERNAL_PORTS or m_port == panel_p:
+                raise ValueError("Choose an unreserved MTProto TCP port between 1024 and 65535")
+            mtp["port"] = m_port
+        if m_in.get("tls_domain") is not None and str(m_in.get("tls_domain")).strip():
+            dom = str(m_in["tls_domain"]).strip().lower().rstrip(".")
+            if dom.startswith(("http://", "https://")):
+                dom = dom.split("://", 1)[1].split("/", 1)[0]
+            if not SAFE_DOMAIN_RE.match(dom):
+                raise ValueError("Fake-TLS domain must be a valid hostname (e.g. www.google.com)")
+            mtp["tls_domain"] = dom
+        if "ad_tag" in m_in and m_in["ad_tag"] is not None:
+            tag = str(m_in["ad_tag"]).strip().lower()
+            if tag and not SAFE_HEX32_RE.match(tag):
+                raise ValueError("Ad tag must be 32 hex characters from @MTProxybot (or blank)")
+            mtp["ad_tag"] = tag
+        if "tls" in m_in:
+            mtp["tls"] = bool(m_in["tls"])
+        if "secure" in m_in:
+            mtp["secure"] = bool(m_in["secure"])
+        if not mtp["tls"] and not mtp["secure"]:
+            raise ValueError("Enable at least one MTProto mode (Fake-TLS or Secure)")
+        if m_in.get("conns_per_device") not in (None, ""):
+            try:
+                cpd = int(m_in["conns_per_device"])
+            except Exception:
+                raise ValueError("Connections per device must be a number")
+            if cpd < 1 or cpd > 64:
+                raise ValueError("Connections per device must be between 1 and 64")
+            mtp["conns_per_device"] = cpd
+        set_setting(conn, "mtproto_json", json.dumps(mtp))
+        conn.commit()
+        sync_mtproto_config(conn, apply_service=True, force_restart=bool(m_in.get("restart")))
+        add_audit(conn, uname, "mtproto_config", f"enabled={mtp['enabled']} port={mtp['port']} tls={mtp['tls']}", ip)
 
     if isinstance(payload.get("security"), dict):
         sec_in = payload["security"]
@@ -1954,6 +2426,37 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
             "payload": payload if is_active else "",
         }
 
+    mrow = conn.execute("SELECT * FROM mtproto_users WHERE sub_token = ?", (tok,)).fetchone()
+    if mrow:
+        is_active, reason, exp_ts, days_left, trial_exp = _eval_sub_validity(mrow, today_d, today_s)
+        live_entry = snap.get("mtproto_live", {}).get(mrow["id"], {})
+        online_cnt = int(live_entry.get("online", 0)) if is_active else 0
+        server_ip = get_setting(conn, "ip", domain)
+        mtp_cfg = get_mtproto_cfg(conn)
+
+        return {
+            "kind": "mtproto",
+            "live_key": mrow["id"],
+            "username": mrow["username"],
+            "proto": "MTPROTO",
+            "active": is_active,
+            "reason": reason,
+            "online": online_cnt,
+            "ip_limit": int(mrow["ip_limit"]),
+            "used_bytes": int(mrow["used_bytes"]),
+            "gb_limit": float(mrow["gb_limit"]),
+            "expiry": mrow["expiry"],
+            "expire_ts": exp_ts,
+            "trial_exp": trial_exp,
+            "days_left": days_left,
+            "domain": domain,
+            "server_ip": server_ip,
+            "mtproto_port": int(mtp_cfg.get("port") or 9443),
+            "location": location,
+            "sub_url": f"https://{domain}/sub/{tok}",
+            "links": build_mtproto_links_for_row(mrow, server_ip, mtp_cfg) if is_active else [],
+        }
+
     raise LookupError("Subscription link not found")
 
 
@@ -1968,6 +2471,9 @@ def _resolve_sub_chat_account(conn: sqlite3.Connection, token: str) -> tuple[str
     srow = conn.execute("SELECT username, owner FROM ssh_users WHERE sub_token = ?", (tok,)).fetchone()
     if srow:
         return f"ssh:{srow['username']}", "SSH", srow["username"], srow["owner"]
+    mrow = conn.execute("SELECT id, username, owner FROM mtproto_users WHERE sub_token = ?", (tok,)).fetchone()
+    if mrow:
+        return f"mtproto:{mrow['id']}", "MTPROTO", mrow["username"], mrow["owner"]
     raise LookupError("Subscription link not found")
 
 
@@ -1987,6 +2493,10 @@ def _resolve_thread_meta(conn: sqlite3.Connection, thread_id: str) -> tuple[str,
         xrow = conn.execute("SELECT username, proto, owner FROM xray_users WHERE uuid = ?", (tid[5:],)).fetchone()
         if xrow:
             return (xrow["proto"] or "vless").upper(), xrow["username"], xrow["owner"]
+    elif tid.startswith("mtproto:"):
+        mrow = conn.execute("SELECT username, owner FROM mtproto_users WHERE id = ?", (tid[8:],)).fetchone()
+        if mrow:
+            return "MTPROTO", mrow["username"], mrow["owner"]
     raise LookupError("Support thread not found")
 
 
@@ -2206,6 +2716,23 @@ def main():
     p_xdel = sub.add_parser("xray-del")
     p_xdel.add_argument("--uuid", required=True)
 
+    sub.add_parser("mtproto-sync")
+    sub.add_parser("mtproto-list")
+    p_madd = sub.add_parser("mtproto-add")
+    p_madd.add_argument("--username", required=True)
+    p_madd.add_argument("--days", type=int, default=30)
+    p_madd.add_argument("--gb-limit", type=float, default=0.0)
+    p_madd.add_argument("--ip-limit", type=int, default=2)
+    p_madd.add_argument("--secret", default="")
+    p_madd.add_argument("--trial-minutes", type=int, default=0)
+
+    p_medit = sub.add_parser("mtproto-edit")
+    p_medit.add_argument("--id", required=True)
+    p_medit.add_argument("--json", required=True)
+
+    p_mdel = sub.add_parser("mtproto-del")
+    p_mdel.add_argument("--id", required=True)
+
     p_set = sub.add_parser("settings")
     p_set.add_argument("--json", required=True)
 
@@ -2286,8 +2813,9 @@ def main():
             out = build_overview_payload(conn, actor_info)
         elif args.cmd == "engine":
             prt = int(get_setting(conn, "panel_port", "8443"))
+            m_prt = int(get_mtproto_cfg(conn).get("port") or 9443)
             is_viewer = actor_info.get("role") == "viewer"
-            out = {"services": collect_services(), "ports": [] if is_viewer else collect_listening_ports(prt)}
+            out = {"services": collect_services(), "ports": [] if is_viewer else collect_listening_ports(prt, m_prt)}
         elif args.cmd == "tg-test":
             out = send_telegram_test(conn)
         elif args.cmd == "bot-config":
@@ -2313,6 +2841,17 @@ def main():
             out = xray_edit(conn, actor_info, args.uuid, json.loads(args.json), ip=cip)
         elif args.cmd == "xray-del":
             out = xray_del(conn, actor_info, args.uuid, ip=cip)
+        elif args.cmd == "mtproto-sync":
+            sync_mtproto_config(conn, apply_service=True)
+            out = {"ok": True}
+        elif args.cmd == "mtproto-list":
+            out = mtproto_list(conn, actor_info)
+        elif args.cmd == "mtproto-add":
+            out = mtproto_add(conn, actor_info, args.username, args.days, args.gb_limit, args.ip_limit, args.secret, ip=cip, trial_minutes=args.trial_minutes)
+        elif args.cmd == "mtproto-edit":
+            out = mtproto_edit(conn, actor_info, args.id, json.loads(args.json), ip=cip)
+        elif args.cmd == "mtproto-del":
+            out = mtproto_del(conn, actor_info, args.id, ip=cip)
         elif args.cmd == "settings":
             out = apply_settings(conn, actor_info, json.loads(args.json), ip=cip)
         elif args.cmd == "admin-login":

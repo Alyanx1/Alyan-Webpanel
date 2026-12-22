@@ -470,6 +470,8 @@ def overlay_live_overview(data: dict[str, Any], is_viewer: bool = False) -> dict
             out["ssh_online"] = sum(int(v.get("online", 0)) for v in snap["ssh_live"].values())
         if isinstance(snap.get("xray_live"), dict):
             out["xray_online"] = sum(int(v.get("online", 0)) for v in snap["xray_live"].values())
+        if isinstance(snap.get("mtproto_live"), dict):
+            out["mtproto_online"] = sum(int(v.get("online", 0)) for v in snap["mtproto_live"].values())
     return out
 
 
@@ -685,6 +687,52 @@ async def api_xray_edit(uuid_key: str, request: Request, sess: dict = Depends(re
 @app.delete("/api/xray/{uuid_key}")
 async def api_xray_delete(uuid_key: str, request: Request, sess: dict = Depends(require_session)):
     res = await run_ctl(["xray-del", "--uuid", uuid_key], actor=sess["username"], ip=client_ip(request))
+    invalidate_read_cache()
+    return res
+
+
+# ─── Telegram MTProto Proxy Routes ───────────────────────────────────────────
+@app.get("/api/mtproto")
+async def api_mtproto_list(request: Request, sess: dict = Depends(require_session)):
+    data = await cached_ctl_read(f"mtp:{sess['username']}", ["mtproto-list"], sess["username"], client_ip(request))
+    return overlay_live_items(data, "mtproto_live", "id", sess.get("role") == "viewer")
+
+
+@app.post("/api/mtproto")
+async def api_mtproto_create(request: Request, sess: dict = Depends(require_session)):
+    b = await request.json()
+    res = await run_ctl(
+        [
+            "mtproto-add",
+            "--username", str(b.get("username") or ""),
+            "--days", str(int(float(b.get("days") or 30))),
+            "--gb-limit", str(float(b.get("gb_limit") or 0)),
+            "--ip-limit", str(int(float(b.get("ip_limit") or 0))),
+            "--secret", str(b.get("secret") or ""),
+            "--trial-minutes", str(max(0, int(float(b.get("trial_minutes") or 0)))),
+        ],
+        actor=sess["username"],
+        ip=client_ip(request),
+    )
+    invalidate_read_cache()
+    return res
+
+
+@app.patch("/api/mtproto/{mtp_id}")
+async def api_mtproto_edit(mtp_id: str, request: Request, sess: dict = Depends(require_session)):
+    b = await request.json()
+    res = await run_ctl(
+        ["mtproto-edit", "--id", mtp_id, "--json", json.dumps(b)],
+        actor=sess["username"],
+        ip=client_ip(request),
+    )
+    invalidate_read_cache()
+    return res
+
+
+@app.delete("/api/mtproto/{mtp_id}")
+async def api_mtproto_delete(mtp_id: str, request: Request, sess: dict = Depends(require_session)):
+    res = await run_ctl(["mtproto-del", "--id", mtp_id], actor=sess["username"], ip=client_ip(request))
     invalidate_read_cache()
     return res
 

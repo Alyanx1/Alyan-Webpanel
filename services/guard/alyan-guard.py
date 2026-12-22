@@ -38,10 +38,11 @@ MANAGED_SERVICES = [
     ("nginx",       "Nginx Router & TLS",   "ACME & Panel HTTPS"),
     ("dropbear",    "Dropbear SSH",         "Direct Tunnel Ports 109 / 143"),
     ("alyan-wsd",   "Alyan WS-Proxy",       "GET /alyan 101 + Real-IP Bridge"),
-    ("xray",        "Xray-Core Multi-Engine", "VLESS · VMess · Trojan · XHTTP"),
-    ("alyan-guard", "Alyan Guard",          "GB Quota · Expiry · IP Enforcer"),
-    ("alyan-bot",   "Telegram Bot",         "Full User & Server Control"),
-    ("alyan-panel", "Alyan Webpanel",       "FastAPI Command Deck"),
+    ("xray",          "Xray-Core Multi-Engine", "VLESS · VMess · Trojan · XHTTP"),
+    ("alyan-guard",   "Alyan Guard",          "GB Quota · Expiry · IP Enforcer"),
+    ("alyan-bot",     "Telegram Bot",         "Full User & Server Control"),
+    ("alyan-mtproto", "Telegram MTProxy",     "Fake-TLS MTProto Proxy"),
+    ("alyan-panel",   "Alyan Webpanel",       "FastAPI Command Deck"),
 ]
 
 HIST = {"cpu": [], "ram": [], "rx": [], "tx": []}
@@ -60,6 +61,51 @@ SSH_IP_STRIKES: dict[str, int] = {}
 LAST_SPEED_TS: float = 0.0
 SSH_SPEED_EMA: dict[str, float] = {}
 XRAY_SPEED_EMA: dict[str, float] = {}
+MTP_SPEED_EMA: dict[str, float] = {}
+MTP_PREV_OCTETS: dict[str, int] = {}
+MTP_INVOCATION: str = ""
+MTP_METRICS_CURR: dict[str, int] = {}
+MTP_METRICS_RE = re.compile(r'^mtprotoproxy_(user_connects_curr|user_octets)\{user="([^"]+)"\}\s+([0-9]+(?:\.[0-9]+)?)$')
+
+
+def _poll_mtproto_metrics() -> tuple[dict[str, int], dict[str, int]]:
+    global MTP_INVOCATION, MTP_METRICS_CURR
+    try:
+        inv = subprocess.check_output(
+            ["systemctl", "show", "-p", "InvocationID", "--value", "alyan-mtproto"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        ).strip()
+        if inv and inv != MTP_INVOCATION:
+            MTP_INVOCATION = inv
+            MTP_PREV_OCTETS.clear()
+        with urllib.request.urlopen("http://127.0.0.1:9785/", timeout=1.0) as resp:
+            txt = resp.read().decode("utf-8", "ignore")
+    except Exception:
+        MTP_METRICS_CURR = {}
+        return {}, {}
+
+    curr_map: dict[str, int] = {}
+    deltas: dict[str, int] = {}
+    for ln in txt.splitlines():
+        m = MTP_METRICS_RE.match(ln.strip())
+        if not m:
+            continue
+        metric, uid, raw_val = m.group(1), m.group(2), int(float(m.group(3)))
+        if uid == "_idle":
+            continue
+        if metric == "user_connects_curr":
+            curr_map[uid] = raw_val
+        elif metric == "user_octets":
+            prev = MTP_PREV_OCTETS.get(uid)
+            MTP_PREV_OCTETS[uid] = raw_val
+            if prev is not None and raw_val >= prev:
+                d = raw_val - prev
+                if d > 0:
+                    deltas[uid] = d
+    MTP_METRICS_CURR = curr_map
+    return curr_map, deltas
 
 
 def _smooth_bps(cache: dict[str, float], key: str, delta_b: int, dt_s: float) -> int:
@@ -898,6 +944,74 @@ def enforce_cycle():
             if xray_resync_needed:
                 subprocess.run(["/usr/local/bin/alyan-ctl", "--actor", "cli", "xray-sync"], stderr=subprocess.DEVNULL)
 
+        # ─── 3. Scan Telegram MTProto Proxy Sessions & Quotas ────────────────
+        mtp_live: dict[str, dict] = {}
+        try:
+            mtp_rows = conn.execute("SELECT * FROM mtproto_users").fetchall()
+        except sqlite3.OperationalError:
+            mtp_rows = []
+
+        if mtp_rows:
+            mtp_cfg = {}
+            try:
+                mtp_cfg = json.loads(settings_rows.get("mtproto_json", "{}"))
+            except Exception:
+                mtp_cfg = {}
+            mtp_enabled = bool(mtp_cfg.get("enabled"))
+            curr_map, mtp_deltas = _poll_mtproto_metrics() if mtp_enabled else ({}, {})
+            mtp_resync_needed = False
+            now_wall_m = int(time.time())
+
+            for mr in mtp_rows:
+                mid = mr["id"]
+                muname = mr["username"]
+                m_used = int(mr["used_bytes"])
+                m_gb = float(mr["gb_limit"] or 0)
+                m_trial_exp = int(mr["trial_exp"] or 0) if "trial_exp" in mr.keys() else 0
+
+                if m_trial_exp > 0 and now_wall_m >= m_trial_exp:
+                    MTP_PREV_OCTETS.pop(mid, None)
+                    MTP_SPEED_EMA.pop(mid, None)
+                    conn.execute("DELETE FROM mtproto_users WHERE id = ?", (mid,))
+                    conn.execute(
+                        "INSERT INTO audit_log (created_at, actor, action, detail, ip) VALUES (?, 'alyan-guard', 'mtproto_trial_del', ?, 'local')",
+                        (dt.datetime.now().strftime("%H:%M:%S"), f"Trial MTProto `{muname}` expired & auto-deleted"),
+                    )
+                    mtp_resync_needed = True
+                    continue
+
+                dm = mtp_deltas.get(mid, 0)
+                if dm > 0 and mr["status"] == "active":
+                    m_used += dm
+                    conn.execute("UPDATE mtproto_users SET used_bytes = used_bytes + ? WHERE id = ?", (dm, mid))
+
+                is_act = (mr["status"] == "active")
+                online_c = curr_map.get(mid, 0) if (is_act and mtp_enabled) else 0
+                mbps = _smooth_bps(MTP_SPEED_EMA, mid, dm, dt_spd) if (is_act and online_c > 0) else 0
+                mtp_live[mid] = {"online": online_c, "ips": [], "bps": mbps}
+
+                if not is_act:
+                    continue
+
+                m_reason = None
+                if mr["expiry"] and mr["expiry"] < today:
+                    m_reason = f"MTProto proxy `{muname}` expired ({mr['expiry']})"
+                elif m_gb > 0 and m_used >= int(m_gb * 1073741824):
+                    m_reason = f"MTProto proxy `{muname}` reached {m_gb} GB quota"
+
+                if m_reason:
+                    conn.execute("UPDATE mtproto_users SET status = 'disabled' WHERE id = ?", (mid,))
+                    conn.execute(
+                        "INSERT INTO audit_log (created_at, actor, action, detail, ip) VALUES (?, 'alyan-guard', 'mtproto_disable', ?, 'local')",
+                        (dt.datetime.now().strftime("%H:%M:%S"), m_reason),
+                    )
+                    mtp_live[mid] = {"online": 0, "ips": [], "bps": 0}
+                    mtp_resync_needed = True
+                    send_telegram_alert(bot_cfg, m_reason)
+
+            if mtp_resync_needed:
+                subprocess.run(["/usr/local/bin/alyan-ctl", "--actor", "cli", "mtproto-sync"], stderr=subprocess.DEVNULL)
+
         conn.commit()
         if CYCLE_TICK == 1 or (CYCLE_TICK % 20 == 0):
             try:
@@ -950,6 +1064,7 @@ def enforce_cycle():
         "services": CACHED_SERVICES,
         "ssh_live": ssh_live,
         "xray_live": xray_live,
+        "mtproto_live": mtp_live,
     }
     tmp = LIVE_OUT.with_suffix(".tmp")
     tmp.write_text(json.dumps(snapshot), encoding="utf-8")

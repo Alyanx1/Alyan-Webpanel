@@ -26,7 +26,7 @@ echo "[1/5] Preparing build Python venv + Nuitka..."
 BUILD_VENV="${WORK_DIR}/bvenv"
 python3 -m venv "$BUILD_VENV"
 "${BUILD_VENV}/bin/pip" install --upgrade --quiet pip wheel
-"${BUILD_VENV}/bin/pip" install --quiet nuitka ordered-set zstandard fastapi "uvicorn[standard]" bcrypt python-multipart httpx
+"${BUILD_VENV}/bin/pip" install --quiet nuitka ordered-set zstandard fastapi "uvicorn[standard]" bcrypt python-multipart httpx cryptography
 
 echo "[2/5] Staging Python modules (no .py will ship in final bundle)..."
 cp -f "${ROOT_DIR}/core/banner_sync.py" "${WORK_DIR}/src/banner_sync.py"
@@ -35,6 +35,7 @@ cp -f "${ROOT_DIR}/core/alyan-ctl" "${WORK_DIR}/src/alyan_ctl.py"
 cp -f "${ROOT_DIR}/services/guard/alyan-guard.py" "${WORK_DIR}/src/alyan_guard.py"
 cp -f "${ROOT_DIR}/services/wsd/alyan-wsd.py" "${WORK_DIR}/src/alyan_wsd.py"
 cp -f "${ROOT_DIR}/bot/alyan-bot.py" "${WORK_DIR}/src/alyan_bot.py"
+cp -f "${ROOT_DIR}/services/mtproto/mtprotoproxy_core.py" "${WORK_DIR}/src/alyan_mtproto.py"
 cp -f "${ROOT_DIR}/panel/app.py" "${WORK_DIR}/src/alyan_panel.py"
 cp -f "${ROOT_DIR}/core/alyan_entry.py" "${WORK_DIR}/src/alyan_entry.py"
 
@@ -49,6 +50,7 @@ echo "[3/5] Compiling unified native ELF runtime with Nuitka (${ARCH_TAG})..."
   --include-module=alyan_guard \
   --include-module=alyan_wsd \
   --include-module=alyan_bot \
+  --include-module=alyan_mtproto \
   --include-module=alyan_panel \
   --include-package=uvicorn \
   --include-package=fastapi \
@@ -59,6 +61,7 @@ echo "[3/5] Compiling unified native ELF runtime with Nuitka (${ARCH_TAG})..."
   --include-package=h11 \
   --include-package=anyio \
   --include-package=multipart \
+  --include-package=cryptography \
   --output-dir="${WORK_DIR}/nuitka-out" \
   --output-filename="alyan-runtime.bin" \
   "${WORK_DIR}/src/alyan_entry.py"
@@ -72,7 +75,7 @@ fi
 cp -a "${DIST_RT}/." "${WORK_DIR}/pkg/runtime/"
 find "${WORK_DIR}/pkg/runtime" -type f \( -name "*.bin" -o -name "*.so*" \) -exec strip --strip-unneeded {} + 2>/dev/null || true
 
-for entry in alyan-ctl alyan-panel alyan-guard alyan-wsd alyan-bot; do
+for entry in alyan-ctl alyan-panel alyan-guard alyan-wsd alyan-bot alyan-mtproto; do
   cat > "${WORK_DIR}/wrap_${entry}.c" <<CEOF
 #include <stdlib.h>
 #include <unistd.h>

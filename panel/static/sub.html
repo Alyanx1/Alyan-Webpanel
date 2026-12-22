@@ -104,7 +104,7 @@
     .txt-btn { font-size: 12px; font-weight: 700; color: var(--amber); padding: 4px 6px; border-radius: 8px; flex: none; }
     .txt-btn:hover { background: rgba(255, 176, 0, 0.10); }
 
-    .btn-flame { display: inline-flex; align-items: center; gap: 5px; background: linear-gradient(135deg, #ff1e1e 0%, #ff5a00 55%, #ffb300 100%); color: #180400; font-weight: 800; font-size: 12px; padding: 7px 13px; border-radius: 10px; white-space: nowrap; }
+    .btn-flame { display: inline-flex; align-items: center; gap: 5px; background: linear-gradient(135deg, #ff1e1e 0%, #ff5a00 55%, #ffb300 100%); color: #180400; font-weight: 800; font-size: 12px; padding: 7px 13px; border-radius: 10px; white-space: nowrap; text-decoration: none; }
     .btn-ghost { display: inline-flex; align-items: center; gap: 5px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.11); color: #e6e1ee; font-weight: 600; font-size: 12px; padding: 7px 12px; border-radius: 10px; white-space: nowrap; }
     .btn-warm { display: inline-flex; align-items: center; gap: 5px; background: rgba(255, 90, 0, 0.18); border: 1px solid rgba(255, 110, 30, 0.28); color: var(--gold); font-weight: 700; font-size: 12px; padding: 7px 11px; border-radius: 10px; white-space: nowrap; }
     .btn-ic { width: 14px; height: 14px; flex: none; }
@@ -466,6 +466,46 @@
                   </div>`).join('')}
               </div>
             </section>`;
+        } else if (d.kind === 'mtproto') {
+          const links = d.links || [];
+          lowerHtml = `
+            <section class="card sec-card">
+              <div class="sec-head">
+                <div>
+                  <div class="sec-title">MTPROTO SUBSCRIPTION LINK</div>
+                  <div class="sec-sub">Bookmark this page to check quota or reconnect Telegram proxy</div>
+                </div>
+                <button type="button" class="btn-ghost" id="btnSubQr">QR Code</button>
+              </div>
+              <div class="sub-url-box">
+                <code>${esc(cleanSubUrl)}</code>
+                <button type="button" class="btn-flame" id="btnCopySub">${COPY_SVG}<span>Copy</span></button>
+              </div>
+            </section>
+
+            <section class="card sec-card">
+              <div class="sec-head">
+                <span class="sec-title">TELEGRAM PROXY LINKS (${links.length})</span>
+                <span class="sec-sub">${esc(d.server_ip || d.domain)}:${esc(d.mtproto_port || 9443)}</span>
+              </div>
+              <div class="link-list">
+                ${links.map((l, idx) => `
+                  <div class="link-item">
+                    <div class="link-meta">
+                      <div class="link-top">
+                        <span class="link-name">${esc(l.name)}</span>
+                        ${l.tag ? `<span class="link-chip">${esc(l.tag)}</span>` : ''}
+                      </div>
+                      <code class="link-code">${esc(l.uri)}</code>
+                    </div>
+                    <div class="link-acts">
+                      <a class="btn-flame" href="${esc(l.uri)}" target="_blank" rel="noopener">Connect</a>
+                      <button type="button" class="btn-ghost" data-lqr="${idx}">QR</button>
+                      <button type="button" class="btn-warm" title="Copy tg:// link" data-lcp="${idx}">${COPY_SVG}<span>Copy</span></button>
+                    </div>
+                  </div>`).join('')}
+              </div>
+            </section>`;
         } else {
           lowerHtml = `
             <section class="card sec-card">
@@ -550,7 +590,7 @@
           ${lowerHtml}
         `;
 
-        if (isAct && d.kind === 'xray') {
+        if (isAct && (d.kind === 'xray' || d.kind === 'mtproto')) {
           const links = d.links || [];
           const subQr = document.getElementById('btnSubQr');
           if (subQr) subQr.onclick = () => openQr(`Subscription QR · ${d.username}`, cleanSubUrl);

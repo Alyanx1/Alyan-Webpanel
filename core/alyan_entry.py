@@ -55,6 +55,11 @@ def dispatch() -> None:
         import asyncio
         import alyan_bot
         asyncio.run(alyan_bot.main())
+    elif mode in ("alyan-mtproto", "mtproto"):
+        if not license_guard.enforce_license(allow_network=True):
+            sys.exit(2)
+        import alyan_mtproto
+        alyan_mtproto.main()
     else:
         sys.stderr.write(f"Unknown Alyan runtime entrypoint: {mode}\n")
         sys.exit(2)

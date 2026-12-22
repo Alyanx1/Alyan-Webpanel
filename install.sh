@@ -203,7 +203,7 @@ deploy_project_files() {
   chmod 0755 "${INSTALL_DIR}/cli/menu.sh" "${INSTALL_DIR}/install.sh"
 
   cp -f "${stage}/panel/static/"* "${INSTALL_DIR}/panel/static/"
-  for unit in alyan-wsd alyan-guard alyan-panel alyan-bot; do
+  for unit in alyan-wsd alyan-guard alyan-panel alyan-bot alyan-mtproto; do
     cp -f "${stage}/services/systemd/${unit}.service" "/etc/systemd/system/${unit}.service"
   done
 
@@ -214,7 +214,8 @@ deploy_project_files() {
          "${INSTALL_DIR}/panel/"*.py \
          "${INSTALL_DIR}/bot/"*.py \
          "${INSTALL_DIR}/services/guard/"*.py \
-         "${INSTALL_DIR}/services/wsd/"*.py
+         "${INSTALL_DIR}/services/wsd/"*.py \
+         "${INSTALL_DIR}/services/mtproto/"*.py
   find "${INSTALL_DIR}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
   rm -rf "$stage" "$pkg_tgz" "$pkg_sha"
 
@@ -229,6 +230,7 @@ UPDSCRIPT
 
 ensure_panel_service_user() {
   id -u _alyanpanel &>/dev/null || useradd -r -s /usr/sbin/nologin -d /opt/alyan _alyanpanel
+  id -u _alyanmtp &>/dev/null || useradd -r -s /usr/sbin/nologin -d /nonexistent _alyanmtp
   # Clean up legacy system user 'alyan' or unmanaged ghost user 'Alyan'/'alyan' not tracked in SQLite
   for ghost in alyan Alyan; do
     if id -u "$ghost" &>/dev/null; then
@@ -312,6 +314,9 @@ except Exception:
     fi
     if systemctl is-enabled --quiet alyan-bot 2>/dev/null; then
       systemctl restart alyan-bot || true
+    fi
+    if systemctl is-enabled --quiet alyan-mtproto 2>/dev/null; then
+      systemctl restart alyan-mtproto || true
     fi
   }
   run_task 100 "Applying Kernel BBR+FQ & restarting tunneling stack" rebuild_and_restart
