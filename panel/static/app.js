@@ -2998,31 +2998,41 @@
     };
   }
 
-  function openMtprotoForm(onSaved = null) {
+  function openMtprotoForm(existing = null, onSaved = null) {
     if (STATE.me && STATE.me.role === 'viewer') return;
-    openSheet('Create Proxy', 'TELEGRAM MTPROTO PROXY', `
+    const isEdit = !!existing;
+    openSheet(isEdit ? `Edit Proxy · ${existing.username}` : 'Create Proxy', 'TELEGRAM MTPROTO PROXY', `
       <form class="stack" id="mtpUserForm" autocomplete="off">
         <label class="field">
           <span>Name</span>
-          <input name="username" required pattern="[A-Za-z0-9_-]{1,31}" placeholder="Enter proxy name" autocomplete="off"/>
+          <input name="username" required pattern="[A-Za-z0-9_-]{1,31}" value="${esc(isEdit ? existing.username : '')}" placeholder="Enter proxy name" autocomplete="off"/>
         </label>
         <div class="row2">
           <label class="field">
             <span>Data Limit (GB · 0 = Unlimited)</span>
-            <div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" step="any" value="0" data-step="5"/><button type="button">+</button></div>
+            <div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" step="any" value="${isEdit ? existing.gb_limit : 0}" data-step="5"/><button type="button">+</button></div>
           </label>
           <label class="field">
-            <span>Expiry (Days)</span>
-            <div class="stepper"><button type="button">−</button><input name="days" type="number" min="1" value="30" data-step="5"/><button type="button">+</button></div>
+            <span>${isEdit ? 'Reset Expiry (Days · optional)' : 'Expiry (Days)'}</span>
+            <div class="stepper"><button type="button">−</button><input name="days" type="number" min="1" value="${isEdit ? '' : 30}" placeholder="${isEdit ? 'Keep (' + esc(existing.expiry) + ')' : '30'}" data-step="5"/><button type="button">+</button></div>
           </label>
         </div>
+        ${dataResetBoxHtml(existing)}
         <div class="foot">
           <button type="button" class="btn" id="mtpCancel">Cancel</button>
-          <button type="submit" class="btn btn-flame" id="mtpSubmit">${ic('plus')}<span>Create Proxy</span></button>
+          <button type="submit" class="btn btn-flame" id="mtpSubmit">${ic(isEdit ? 'check' : 'plus')}<span>${isEdit ? 'Save Changes' : 'Create Proxy'}</span></button>
         </div>
       </form>`);
     const sh = $('#sheet');
     bindSteppers(sh);
+    if (existing) {
+      bindDataResetFlow({
+        root: sh,
+        existing,
+        patchUrl: `/mtproto/${encodeURIComponent(existing.id)}`,
+        onDone: onSaved
+      });
+    }
     $('#mtpCancel', sh).onclick = closeSheet;
     $('#mtpUserForm', sh).onsubmit = async (e) => {
       e.preventDefault();
@@ -3030,19 +3040,31 @@
       const fd = Object.fromEntries(new FormData(e.target).entries());
       btn.disabled = true;
       try {
-        const r = await api('/mtproto', {
-          method: 'POST',
-          body: {
+        if (isEdit) {
+          const body = {
             username: fd.username,
-            gb_limit: Number(fd.gb_limit || 0),
-            days: Math.max(1, Number(fd.days || 30)),
-            ip_limit: 0
-          }
-        });
-        toast(`Proxy ${r.item.username} created`);
-        closeSheet();
-        if (onSaved) await onSaved();
-        showMtprotoLinks(r.item);
+            gb_limit: Number(fd.gb_limit || 0)
+          };
+          if (String(fd.days || '').trim()) body.days = Math.max(1, Number(fd.days));
+          const r = await api(`/mtproto/${encodeURIComponent(existing.id)}`, { method: 'PATCH', body });
+          toast(`Proxy ${r.item.username} updated`);
+          closeSheet();
+          if (onSaved) await onSaved();
+        } else {
+          const r = await api('/mtproto', {
+            method: 'POST',
+            body: {
+              username: fd.username,
+              gb_limit: Number(fd.gb_limit || 0),
+              days: Math.max(1, Number(fd.days || 30)),
+              ip_limit: 0
+            }
+          });
+          toast(`Proxy ${r.item.username} created`);
+          closeSheet();
+          if (onSaved) await onSaved();
+          showMtprotoLinks(r.item);
+        }
       } catch (err) {
         toast(err.message, 'err');
         btn.disabled = false;
@@ -3212,7 +3234,9 @@
           ${isViewer ? '' : `
           <div class="acc-act" style="margin-top:10px">
             ${tgUri && !isDis ? `<a class="btn sm btn-flame" href="${esc(tgUri)}">${ic('send')}<span>Connect to Telegram</span></a>` : ''}
+            <button type="button" class="btn sm" title="Reset Data Usage to 0 B" data-mreset="${esc(u.id)}">${ic('refresh')}<span>Reset Data</span></button>
             <button type="button" class="btn sm ${isDis ? 'btn-toggle-on' : 'btn-toggle-off'}" data-mtoggle="${esc(u.id)}" data-dis="${isDis ? '1' : '0'}">${ic(isDis ? 'check' : 'power')}<span>${isDis ? 'Enable' : 'Disable'}</span></button>
+            <button type="button" class="icon-btn sm" title="Edit Proxy / Limit" data-medit="${esc(u.id)}">${ic('edit')}</button>
             <button type="button" class="icon-btn sm danger" title="Delete Proxy" data-mdel="${esc(u.id)}">${ic('trash')}</button>
           </div>`}
         </article>`;
@@ -3220,6 +3244,26 @@
 
       if (!isViewer) {
         $$('[data-cpmtp]', host).forEach(b => { b.onclick = () => copyText(b.dataset.cpmtp, 'Proxy link copied'); });
+        $$('[data-mreset]', host).forEach(b => {
+          b.onclick = async () => {
+            b.disabled = true;
+            try {
+              const target = mtpItems.find(x => x.id === b.dataset.mreset);
+              await api(`/mtproto/${encodeURIComponent(b.dataset.mreset)}`, { method: 'PATCH', body: { reset_quota: true } });
+              toast(`${target ? target.username : 'Proxy'} data reset to 0 B & enabled`);
+              await refreshMtproto();
+            } catch (err) {
+              toast(err.message, 'err');
+              b.disabled = false;
+            }
+          };
+        });
+        $$('[data-medit]', host).forEach(b => {
+          b.onclick = () => {
+            const target = mtpItems.find(x => x.id === b.dataset.medit);
+            if (target) openMtprotoForm(target, refreshMtproto);
+          };
+        });
         $$('[data-mtoggle]', host).forEach(b => {
           b.onclick = async () => {
             const nextStatus = b.dataset.dis === '1' ? 'active' : 'disabled';
@@ -3265,7 +3309,7 @@
     }
 
     if (!isViewer && $('#btnMtpAdd')) {
-      $('#btnMtpAdd').onclick = () => openMtprotoForm(refreshMtproto);
+      $('#btnMtpAdd').onclick = () => openMtprotoForm(null, refreshMtproto);
     }
     if (isSuper && $('#btnMtpBranding')) {
       $('#btnMtpBranding').onclick = () => openMtprotoBranding(mtp, cfg, mtpItems, refreshMtproto);

@@ -2015,6 +2015,10 @@ def mtproto_edit(conn: sqlite3.Connection, actor_info: dict, mtp_id: str, payloa
     ip_lim = int(float(payload["ip_limit"])) if payload.get("ip_limit") not in (None, "") else int(row["ip_limit"])
     used_b = 0 if payload.get("reset_quota") else int(row["used_bytes"])
     status = payload["status"] if payload.get("status") in ("active", "disabled") else row["status"]
+    if payload.get("reset_quota") and payload.get("status") not in ("active", "disabled"):
+        not_expired = not (expiry and expiry < dt.date.today().isoformat())
+        if not_expired:
+            status = "active"
 
     conn.execute(
         """
@@ -2024,7 +2028,7 @@ def mtproto_edit(conn: sqlite3.Connection, actor_info: dict, mtp_id: str, payloa
         """,
         (new_u, new_sec, used_b, max(0.0, gb_lim), max(0, ip_lim), expiry, status, mtp_id),
     )
-    act_tag = f"mtproto_{status}" if payload.get("status") else "mtproto_edit"
+    act_tag = "mtproto_reset" if payload.get("reset_quota") else (f"mtproto_{status}" if payload.get("status") else "mtproto_edit")
     add_audit(conn, actor_info["username"], act_tag, f"user={new_u}", ip)
     conn.commit()
     sync_mtproto_config(conn, apply_service=True)
