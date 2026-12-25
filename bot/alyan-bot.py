@@ -93,6 +93,17 @@ def fmt_rate(bps: float) -> str:
     return f"{bits:.0f} bps"
 
 
+def fmt_speed_cap(val: Any) -> str:
+    try:
+        n = float(val or 0)
+    except (TypeError, ValueError):
+        return "Unlimited"
+    if n <= 0:
+        return "Unlimited"
+    s = str(int(n)) if n.is_integer() else f"{n:.2f}".rstrip("0").rstrip(".")
+    return f"{s} Mbps (DL)"
+
+
 def fmt_ts(ts: int) -> str:
     if not ts:
         return ""
@@ -142,6 +153,7 @@ def build_ssh_card_html(item: dict, cfg: dict) -> str:
     gb = f"{item['gb_limit']} GB" if item.get("gb_limit", 0) > 0 else "Unlimited"
     used = fmt_bytes(item.get("used_bytes", 0))
     ip_cap = f"{item['ip_limit']} IP" if item.get("ip_limit", 0) > 0 else "Unlimited"
+    spd_cap = fmt_speed_cap(item.get("speed_limit", 0))
     st = "🔴 DISABLED" if item.get("status") == "disabled" else f"🟢 ACTIVE ({item.get('online', 0)} live)"
     payload = f"GET /alyan HTTP/1.1[crlf]Host: {d}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]"
     surl = sub_link(item, cfg)
@@ -153,7 +165,8 @@ def build_ssh_card_html(item: dict, cfg: dict) -> str:
         f"🔑 <b>Password:</b> <code>{p}</code>\n"
         f"🌐 <b>Host / SNI:</b> <code>{d}</code>\n"
         f"📅 <b>Expires:</b> <code>{exp}</code>\n"
-        f"📊 <b>Quota:</b> {used} / {gb} · <b>Limit:</b> {ip_cap}{sub_line}\n"
+        f"📊 <b>Quota:</b> {used} / {gb} · <b>Limit:</b> {ip_cap}\n"
+        f"⚡ <b>Speed Cap:</b> {spd_cap}{sub_line}\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"🔌 <b>Direct SSH:</b> <code>22, 109, 143</code> · <b>SSL:</b> <code>443</code>\n"
         f"⚡ <b>SSH WS:</b> <code>80</code> &amp; <code>443</code> (<code>/alyan</code>)\n\n"
@@ -171,6 +184,7 @@ def build_xray_card_html(item: dict, cfg: dict, show_links: bool = True) -> str:
     gb = f"{item['gb_limit']} GB" if item.get("gb_limit", 0) > 0 else "Unlimited"
     used = fmt_bytes(item.get("used_bytes", 0))
     ip_cap = f"{item['ip_limit']} IP" if item.get("ip_limit", 0) > 0 else "Unlimited"
+    spd_cap = fmt_speed_cap(item.get("speed_limit", 0))
     st = "🔴 DISABLED" if item.get("status") == "disabled" else f"🟢 ACTIVE ({item.get('online', 0)} live)"
     surl = sub_link(item, cfg)
     sub_line = f"\n🌐 <b>Client Portal:</b> {html.escape(surl)}" if surl else ""
@@ -180,7 +194,7 @@ def build_xray_card_html(item: dict, cfg: dict, show_links: bool = True) -> str:
         f"👤 <b>Client:</b> <code>{html.escape(u)}</code> [{st}]",
         f"🔑 <b>UUID / Key:</b> <code>{html.escape(uid)}</code>",
         f"📅 <b>Expires:</b> <code>{html.escape(item['expiry'])}</code>",
-        f"📊 <b>Quota:</b> {used} / {gb} · <b>Limit:</b> {ip_cap}{sub_line}",
+        f"📊 <b>Quota:</b> {used} / {gb} · <b>Limit:</b> {ip_cap}\n⚡ <b>Speed Cap:</b> {spd_cap}{sub_line}",
     ]
     if show_links:
         uris = []
@@ -470,11 +484,14 @@ async def render_ssh_detail(chat_id: int, username: str) -> tuple[str, dict]:
                 {"text": "♻ Reset GB", "callback_data": f"sa:rst:{ref}"},
             ],
             [
+                {"text": "⚡ Speed Cap", "callback_data": f"sa:spd:{ref}"},
                 {"text": "▶ Enable" if is_dis else "⏸ Disable", "callback_data": f"sa:tog:{ref}"},
-                {"text": "🗑 Delete", "callback_data": f"sa:askdel:{ref}"},
             ],
             [
+                {"text": "🗑 Delete", "callback_data": f"sa:askdel:{ref}"},
                 {"text": "🔄 Refresh", "callback_data": f"si:{ref}"},
+            ],
+            [
                 {"text": "⬅ SSH Accounts", "callback_data": "m:ssh:0"},
             ],
         ]
@@ -546,11 +563,14 @@ async def render_xray_detail(chat_id: int, uid: str) -> tuple[str, dict]:
                 {"text": "♻ Reset GB", "callback_data": f"xa:rst:{ref}"},
             ],
             [
+                {"text": "⚡ Speed Cap", "callback_data": f"xa:spd:{ref}"},
                 {"text": "▶ Enable" if is_dis else "⏸ Disable", "callback_data": f"xa:tog:{ref}"},
-                {"text": "🗑 Delete", "callback_data": f"xa:askdel:{ref}"},
             ],
             [
+                {"text": "🗑 Delete", "callback_data": f"xa:askdel:{ref}"},
                 {"text": "🔄 Refresh", "callback_data": f"xi:{ref}"},
+            ],
+            [
                 {"text": "⬅ Xray Clients", "callback_data": "m:xray:all:0"},
             ],
         ]
@@ -871,7 +891,7 @@ async def create_trial_account(kind: str, minutes: int) -> tuple[str, str | None
     raise ValueError(f"Unsupported trial kind: {kind}")
 
 
-async def finish_ssh_create(client: httpx.AsyncClient, token: str, chat_id: int, data: dict, days: int, gb: float, ip_lim: int, trial_m: int = 0) -> None:
+async def finish_ssh_create(client: httpx.AsyncClient, token: str, chat_id: int, data: dict, days: int, gb: float, ip_lim: int, trial_m: int = 0, speed_lim: float = 0.0) -> None:
     res = await ctl([
         "ssh-add",
         "--username", data["username"],
@@ -879,13 +899,14 @@ async def finish_ssh_create(client: httpx.AsyncClient, token: str, chat_id: int,
         "--days", str(days),
         "--gb-limit", str(gb),
         "--ip-limit", str(ip_lim),
+        "--speed-limit", str(speed_lim),
         "--trial-minutes", str(trial_m),
     ])
     kb = {"inline_keyboard": [[{"text": "🔐 Open SSH Hub", "callback_data": "m:ssh:0"}, {"text": "🏠 Menu", "callback_data": "m:home"}]]}
     await send_msg(client, token, chat_id, build_ssh_card_html(res["item"], res["cfg"]), kb)
 
 
-async def finish_xray_create(client: httpx.AsyncClient, token: str, chat_id: int, data: dict, days: int, gb: float, ip_lim: int, trial_m: int = 0) -> None:
+async def finish_xray_create(client: httpx.AsyncClient, token: str, chat_id: int, data: dict, days: int, gb: float, ip_lim: int, trial_m: int = 0, speed_lim: float = 0.0) -> None:
     res = await ctl([
         "xray-add",
         "--username", data["username"],
@@ -893,6 +914,7 @@ async def finish_xray_create(client: httpx.AsyncClient, token: str, chat_id: int
         "--days", str(days),
         "--gb-limit", str(gb),
         "--ip-limit", str(ip_lim),
+        "--speed-limit", str(speed_lim),
         "--trial-minutes", str(trial_m),
     ])
     kb = {"inline_keyboard": [[{"text": "⚡ Open Xray Hub", "callback_data": f"m:xray:{data['proto']}:0"}, {"text": "🏠 Menu", "callback_data": "m:home"}]]}
@@ -961,6 +983,23 @@ def xray_limits_kb(proto: str) -> dict:
     }
 
 
+def speed_cap_kb(prefix: str, back_cb: str) -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "🚀 Unlimited (0)", "callback_data": f"{prefix}:0"},
+                {"text": "⚡ 2 Mbps", "callback_data": f"{prefix}:2"},
+                {"text": "⚡ 5 Mbps", "callback_data": f"{prefix}:5"},
+            ],
+            [
+                {"text": "⚡ 10 Mbps", "callback_data": f"{prefix}:10"},
+                {"text": "⚡ 20 Mbps", "callback_data": f"{prefix}:20"},
+            ],
+            [{"text": "❌ Cancel", "callback_data": back_cb}],
+        ]
+    }
+
+
 def zivpn_days_kb() -> dict:
     return {
         "inline_keyboard": [
@@ -1012,15 +1051,26 @@ async def handle_wizard_input(client: httpx.AsyncClient, token: str, chat_id: in
         if step == "ssh_pass":
             data["password"] = text.strip()
             wiz["step"] = "ssh_limits"
-            await send_msg(client, token, chat_id, "📅 Pick a preset OR type <code>Days GB IPLimit</code> (example: <code>30 0 2</code>):", ssh_limits_kb())
+            await send_msg(client, token, chat_id, "📅 Pick a preset OR type <code>Days GB IPLimit</code> (or <code>Days GB IPLimit SpeedMbps</code>):", ssh_limits_kb())
             return True
         if step == "ssh_limits":
             parts = text.split()
             days = int(parts[0]) if len(parts) >= 1 else 30
             gb = float(parts[1]) if len(parts) >= 2 else 0.0
             ip_lim = int(parts[2]) if len(parts) >= 3 else 2
+            if len(parts) >= 4:
+                spd = float(parts[3])
+                WIZARDS.pop(chat_id, None)
+                await finish_ssh_create(client, token, chat_id, data, days, gb, ip_lim, 0, spd)
+            else:
+                data.update({"days": days, "gb": gb, "ip_lim": ip_lim, "trial_m": 0})
+                wiz["step"] = "ssh_speed"
+                await send_msg(client, token, chat_id, "⚡ Pick <b>Download Speed Cap (Mbps)</b> OR type a custom number (e.g. <code>5</code> or <code>2.5</code>, <code>0</code> = Unlimited):", speed_cap_kb("wp:wspd", "m:ssh:0"))
+            return True
+        if step == "ssh_speed":
+            spd = max(0.0, float(text.strip().split()[0]))
             WIZARDS.pop(chat_id, None)
-            await finish_ssh_create(client, token, chat_id, data, days, gb, ip_lim)
+            await finish_ssh_create(client, token, chat_id, data, data.get("days", 30), data.get("gb", 0.0), data.get("ip_lim", 2), data.get("trial_m", 0), spd)
             return True
 
         if step == "xray_user":
@@ -1028,7 +1078,7 @@ async def handle_wizard_input(client: httpx.AsyncClient, token: str, chat_id: in
             wiz["step"] = "xray_limits"
             await send_msg(
                 client, token, chat_id,
-                f"📅 Pick a preset for {data['proto'].upper()} client <code>{html.escape(data['username'])}</code> OR type <code>Days GB IPLimit</code>:",
+                f"📅 Pick a preset for {data['proto'].upper()} client <code>{html.escape(data['username'])}</code> OR type <code>Days GB IPLimit</code> (or <code>Days GB IPLimit SpeedMbps</code>):",
                 xray_limits_kb(data["proto"]),
             )
             return True
@@ -1037,8 +1087,35 @@ async def handle_wizard_input(client: httpx.AsyncClient, token: str, chat_id: in
             days = int(parts[0]) if len(parts) >= 1 else 30
             gb = float(parts[1]) if len(parts) >= 2 else 0.0
             ip_lim = int(parts[2]) if len(parts) >= 3 else 2
+            if len(parts) >= 4:
+                spd = float(parts[3])
+                WIZARDS.pop(chat_id, None)
+                await finish_xray_create(client, token, chat_id, data, days, gb, ip_lim, 0, spd)
+            else:
+                data.update({"days": days, "gb": gb, "ip_lim": ip_lim, "trial_m": 0})
+                wiz["step"] = "xray_speed"
+                await send_msg(client, token, chat_id, "⚡ Pick <b>Download Speed Cap (Mbps)</b> OR type a custom number (e.g. <code>5</code> or <code>2.5</code>, <code>0</code> = Unlimited):", speed_cap_kb("wp:wspd", f"m:xray:{data['proto']}:0"))
+            return True
+        if step == "xray_speed":
+            spd = max(0.0, float(text.strip().split()[0]))
             WIZARDS.pop(chat_id, None)
-            await finish_xray_create(client, token, chat_id, data, days, gb, ip_lim)
+            await finish_xray_create(client, token, chat_id, data, data.get("days", 30), data.get("gb", 0.0), data.get("ip_lim", 2), data.get("trial_m", 0), spd)
+            return True
+        if step == "ssh_edit_speed":
+            spd = max(0.0, float(text.strip().split()[0]))
+            target = data["target"]
+            WIZARDS.pop(chat_id, None)
+            await ctl(["ssh-edit", "--username", target, "--json", json.dumps({"speed_limit": spd})])
+            txt, kb = await render_ssh_detail(chat_id, target)
+            await send_msg(client, token, chat_id, f"✅ Speed Cap set to <b>{fmt_speed_cap(spd)}</b>!\n\n{txt}", kb)
+            return True
+        if step == "xray_edit_speed":
+            spd = max(0.0, float(text.strip().split()[0]))
+            target = data["target"]
+            WIZARDS.pop(chat_id, None)
+            await ctl(["xray-edit", "--uuid", target, "--json", json.dumps({"speed_limit": spd})])
+            txt, kb = await render_xray_detail(chat_id, target)
+            await send_msg(client, token, chat_id, f"✅ Speed Cap set to <b>{fmt_speed_cap(spd)}</b>!\n\n{txt}", kb)
             return True
 
         if step == "ziv_user":
@@ -1180,7 +1257,8 @@ async def handle_command(client: httpx.AsyncClient, token: str, chat_id: int, te
             d = parts[3] if len(parts) >= 4 else "30"
             g = parts[4] if len(parts) >= 5 else "0"
             i = parts[5] if len(parts) >= 6 else "2"
-            res = await ctl(["ssh-add", "--username", u, "--password", p, "--days", d, "--gb-limit", g, "--ip-limit", i])
+            s = parts[6] if len(parts) >= 7 else "0"
+            res = await ctl(["ssh-add", "--username", u, "--password", p, "--days", d, "--gb-limit", g, "--ip-limit", i, "--speed-limit", s])
             _, kb = await render_home_screen()
             await send_msg(client, token, chat_id, build_ssh_card_html(res["item"], res["cfg"]), kb)
         else:
@@ -1216,7 +1294,8 @@ async def handle_command(client: httpx.AsyncClient, token: str, chat_id: int, te
             d = parts[3] if len(parts) >= 4 else "30"
             g = parts[4] if len(parts) >= 5 else "0"
             i = parts[5] if len(parts) >= 6 else "2"
-            res = await ctl(["xray-add", "--username", u, "--proto", pr, "--days", d, "--gb-limit", g, "--ip-limit", i])
+            s = parts[6] if len(parts) >= 7 else "0"
+            res = await ctl(["xray-add", "--username", u, "--proto", pr, "--days", d, "--gb-limit", g, "--ip-limit", i, "--speed-limit", s])
             _, kb = await render_home_screen()
             await send_msg(client, token, chat_id, build_xray_card_html(res["item"], res["cfg"]), kb)
         else:
@@ -1314,21 +1393,61 @@ async def _handle_wizard_presets(client: httpx.AsyncClient, token: str, chat_id:
     parts = data.split(":")
     kind = parts[1]
     wdata = wiz["data"]
-    WIZARDS.pop(chat_id, None)
-    await answer_cb(client, token, cb_id, "Creating account...")
+    if kind == "wspd":
+        spd = max(0.0, float(parts[2]))
+        step = wiz.get("step", "")
+        WIZARDS.pop(chat_id, None)
+        await answer_cb(client, token, cb_id, "Creating account...")
+        if step == "ssh_speed":
+            await finish_ssh_create(client, token, chat_id, wdata, wdata.get("days", 30), wdata.get("gb", 0.0), wdata.get("ip_lim", 2), wdata.get("trial_m", 0), spd)
+        else:
+            await finish_xray_create(client, token, chat_id, wdata, wdata.get("days", 30), wdata.get("gb", 0.0), wdata.get("ip_lim", 2), wdata.get("trial_m", 0), spd)
+        return
+    if kind == "espd":
+        ekind = parts[2]
+        spd = max(0.0, float(parts[3]))
+        target = wdata["target"]
+        WIZARDS.pop(chat_id, None)
+        await answer_cb(client, token, cb_id, f"Speed Cap -> {fmt_speed_cap(spd)}")
+        if ekind == "ssh":
+            await ctl(["ssh-edit", "--username", target, "--json", json.dumps({"speed_limit": spd})])
+            txt, kb = await render_ssh_detail(chat_id, target)
+        else:
+            await ctl(["xray-edit", "--uuid", target, "--json", json.dumps({"speed_limit": spd})])
+            txt, kb = await render_xray_detail(chat_id, target)
+        await smart_reply(client, token, chat_id, txt, kb, msg_id)
+        return
     if kind == "ssh":
         days, gb, ipl = int(parts[2]), float(parts[3]), int(parts[4])
         tm = int(parts[5]) if len(parts) > 5 else 0
-        await finish_ssh_create(client, token, chat_id, wdata, days, gb, ipl, tm)
+        wdata.update({"days": days, "gb": gb, "ip_lim": ipl, "trial_m": tm})
+        wiz["step"] = "ssh_speed"
+        await answer_cb(client, token, cb_id)
+        await smart_reply(
+            client, token, chat_id,
+            "⚡ Pick <b>Download Speed Cap (Mbps)</b> OR type a custom number (e.g. <code>5</code> or <code>2.5</code>, <code>0</code> = Unlimited):",
+            speed_cap_kb("wp:wspd", "m:ssh:0"), msg_id,
+        )
     elif kind == "xray":
         days, gb, ipl = int(parts[2]), float(parts[3]), int(parts[4])
         tm = int(parts[5]) if len(parts) > 5 else 0
-        await finish_xray_create(client, token, chat_id, wdata, days, gb, ipl, tm)
+        wdata.update({"days": days, "gb": gb, "ip_lim": ipl, "trial_m": tm})
+        wiz["step"] = "xray_speed"
+        await answer_cb(client, token, cb_id)
+        await smart_reply(
+            client, token, chat_id,
+            "⚡ Pick <b>Download Speed Cap (Mbps)</b> OR type a custom number (e.g. <code>5</code> or <code>2.5</code>, <code>0</code> = Unlimited):",
+            speed_cap_kb("wp:wspd", f"m:xray:{wdata.get('proto', 'vless')}:0"), msg_id,
+        )
     elif kind == "zivpn":
+        WIZARDS.pop(chat_id, None)
+        await answer_cb(client, token, cb_id, "Creating account...")
         days = int(parts[2])
         tm = int(parts[3]) if len(parts) > 3 else 0
         await finish_zivpn_create(client, token, chat_id, wdata, days, tm)
     elif kind == "mtp":
+        WIZARDS.pop(chat_id, None)
+        await answer_cb(client, token, cb_id, "Creating account...")
         days, gb = int(parts[2]), float(parts[3])
         tm = int(parts[4]) if len(parts) > 4 else 0
         await finish_mtp_create(client, token, chat_id, wdata, days, gb, tm)
@@ -1566,6 +1685,15 @@ async def handle_callback(client: httpx.AsyncClient, token: str, chat_id: int, m
                 await ctl(["ssh-edit", "--username", target_id, "--json", json.dumps({"reset_quota": True})])
                 await answer_cb(client, token, cb_id, "Data quota reset")
                 txt, kb = await render_ssh_detail(chat_id, target_id)
+            elif act == "spd":
+                WIZARDS[chat_id] = {"step": "ssh_edit_speed", "data": {"target": target_id}}
+                await answer_cb(client, token, cb_id)
+                await smart_reply(
+                    client, token, chat_id,
+                    f"⚡ Select new <b>Download Speed Cap (Mbps)</b> for <code>{html.escape(target_id)}</code> OR type custom Mbps (<code>0</code> = Unlimited):",
+                    speed_cap_kb("wp:espd:ssh", f"si:{ref}"), msg_id,
+                )
+                return
             elif act == "tog":
                 cur = next((u for u in (await ctl(["ssh-list"]))["items"] if u["username"] == target_id), None)
                 nxt = "active" if (cur and cur["status"] == "disabled") else "disabled"
@@ -1588,6 +1716,15 @@ async def handle_callback(client: httpx.AsyncClient, token: str, chat_id: int, m
                 await ctl(["xray-edit", "--uuid", target_id, "--json", json.dumps({"reset_quota": True})])
                 await answer_cb(client, token, cb_id, "Data quota reset")
                 txt, kb = await render_xray_detail(chat_id, target_id)
+            elif act == "spd":
+                WIZARDS[chat_id] = {"step": "xray_edit_speed", "data": {"target": target_id}}
+                await answer_cb(client, token, cb_id)
+                await smart_reply(
+                    client, token, chat_id,
+                    "⚡ Select new <b>Download Speed Cap (Mbps)</b> OR type custom Mbps (<code>0</code> = Unlimited):",
+                    speed_cap_kb("wp:espd:xray", f"xi:{ref}"), msg_id,
+                )
+                return
             elif act == "tog":
                 cur = next((x for x in (await ctl(["xray-list"]))["items"] if x["uuid"] == target_id), None)
                 nxt = "active" if (cur and cur["status"] == "disabled") else "disabled"

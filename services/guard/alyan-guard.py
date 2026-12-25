@@ -27,6 +27,7 @@ elif Path("/opt/alyan/core").exists():
     sys.path.insert(0, "/opt/alyan/core")
 import banner_sync
 import license_guard
+import qos_sync
 
 DB_PATH = Path("/var/lib/alyan/alyan.db")
 WSD_STATE = Path("/run/alyan-wsd-sessions.json")
@@ -720,6 +721,7 @@ def enforce_cycle():
         ssh_sessions, ssh_deltas = scan_ssh_sessions(managed_ssh, hap_loop_ips)
         ssh_bps: dict[str, int] = {}
         ssh_last_online: dict[str, int] = {}
+        ssh_qos_resync = False
 
         # ─── 1. Enforce SSH Quotas, Expiry & Strict IP Limit Auto-Disable ───
         for r in ssh_rows:
@@ -738,6 +740,7 @@ def enforce_cycle():
                     "INSERT INTO audit_log (created_at, actor, action, detail, ip) VALUES (?, 'alyan-guard', 'ssh_trial_del', ?, 'local')",
                     (dt.datetime.now().strftime("%H:%M:%S"), f"Trial SSH `{uname}` expired & auto-deleted"),
                 )
+                ssh_qos_resync = True
                 continue
 
             delta_b = int(ssh_deltas.get(uname, 0))
@@ -793,6 +796,7 @@ def enforce_cycle():
                         subprocess.run(["kill", "-9", str(s["pid"])], stderr=subprocess.DEVNULL)
                 ssh_sessions[uname] = []
                 ssh_last_online[uname] = _track_last_online(conn, "ssh_users", "username", uname, r, False, now_wall, SSH_LAST_FLUSH)
+                ssh_qos_resync = True
                 send_telegram_alert(bot_cfg, reason)
 
         # ─── 2. Scan Xray Live Sessions & Byte Counters (Dual-Timestamp Engine) ───
@@ -1127,6 +1131,11 @@ def enforce_cycle():
                     ziv_online_cnt = 0
 
         conn.commit()
+        if ssh_qos_resync or CYCLE_TICK == 1 or (CYCLE_TICK % 20 == 0):
+            try:
+                qos_sync.sync_qos(conn)
+            except Exception:
+                pass
         if CYCLE_TICK == 1 or (CYCLE_TICK % 20 == 0):
             try:
                 cur_ssh_rows = conn.execute("SELECT * FROM ssh_users").fetchall()

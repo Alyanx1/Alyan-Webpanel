@@ -34,6 +34,7 @@ if (_ctl_dir / "banner_sync.py").exists():
 elif (INSTALL_DIR / "core").exists():
     sys.path.insert(0, str(INSTALL_DIR / "core"))
 import banner_sync
+import qos_sync
 TPL_DIR = INSTALL_DIR / "templates"
 ETC_DIR = Path("/etc/alyan")
 SSL_DIR = ETC_DIR / "ssl"
@@ -212,6 +213,8 @@ def get_db() -> sqlite3.Connection:
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN trial_exp INTEGER NOT NULL DEFAULT 0")
         if "last_online" not in cols:
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN last_online INTEGER NOT NULL DEFAULT 0")
+        if "speed_limit" not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN speed_limit REAL NOT NULL DEFAULT 0")
         if tbl == "ssh_users" and "dynamic_banner" not in cols:
             conn.execute("ALTER TABLE ssh_users ADD COLUMN dynamic_banner INTEGER NOT NULL DEFAULT 0")
     for tbl, pk in (("ssh_users", "username"), ("xray_users", "uuid"), ("mtproto_users", "id"), ("zivpn_users", "id")):
@@ -918,13 +921,42 @@ def sync_xray_config(conn: sqlite3.Connection, reload_service: bool = True):
         .replace("{{VMESS_CLIENTS}}", json.dumps(vmess_c))
         .replace("{{TROJAN_CLIENTS}}", json.dumps(trojan_c))
     )
+    cfg_obj = json.loads(rendered)
+    qos_entries = qos_sync.get_xray_qos_entries(conn)
+    if qos_entries:
+        outbounds = list(cfg_obj.get("outbounds") or [])
+        routing = dict(cfg_obj.get("routing") or {})
+        rules = list(routing.get("rules") or [])
+        for qe in qos_entries:
+            outbounds.append(
+                {
+                    "protocol": "freedom",
+                    "tag": qe["tag"],
+                    "streamSettings": {"sockopt": {"mark": qe["mark"]}},
+                }
+            )
+            rules.append(
+                {
+                    "type": "field",
+                    "user": [qe["email"]],
+                    "outboundTag": qe["tag"],
+                }
+            )
+        cfg_obj["outbounds"] = outbounds
+        routing["rules"] = rules
+        cfg_obj["routing"] = routing
+
     out_dir = Path("/usr/local/etc/xray")
     out_dir.mkdir(parents=True, exist_ok=True)
     Path("/var/log/xray").mkdir(parents=True, exist_ok=True)
 
-    (out_dir / "config.json").write_text(rendered, encoding="utf-8")
+    (out_dir / "config.json").write_text(json.dumps(cfg_obj, indent=2), encoding="utf-8")
     if reload_service:
         subprocess.run(["systemctl", "restart", "xray"], stderr=subprocess.DEVNULL)
+    try:
+        qos_sync.sync_qos(conn)
+    except Exception:
+        pass
 
 
 def render_all_configs(conn: sqlite3.Connection, reload_daemons: bool = False):
@@ -982,6 +1014,10 @@ def render_all_configs(conn: sqlite3.Connection, reload_daemons: bool = False):
     sync_xray_config(conn, reload_service=reload_daemons)
     sync_mtproto_config(conn, apply_service=reload_daemons)
     sync_zivpn_config(conn, apply_service=reload_daemons)
+    try:
+        qos_sync.sync_qos(conn, force=True)
+    except Exception:
+        pass
 
     if reload_daemons:
         subprocess.run(["systemctl", "daemon-reload"], stderr=subprocess.DEVNULL)
@@ -1577,6 +1613,7 @@ def format_ssh_row(row: sqlite3.Row, ssh_live: dict, is_viewer: bool = False) ->
         "trial_exp": int(row["trial_exp"]) if "trial_exp" in row.keys() and row["trial_exp"] else 0,
         "dynamic_banner": bool(row["dynamic_banner"]) if "dynamic_banner" in row.keys() and row["dynamic_banner"] else False,
         "last_online": 0 if is_viewer else last_online,
+        "speed_limit": 0.0 if is_viewer else float(row["speed_limit"] if "speed_limit" in row.keys() and row["speed_limit"] else 0.0),
     }
 
 
@@ -1599,12 +1636,14 @@ def ssh_add(
     ip_limit: int = 2,
     ip: str = "local",
     trial_minutes: int = 0,
+    speed_limit: float = 0.0,
 ) -> dict:
     check_write_permission(conn, actor_info, creating=True)
     u = validate_username(username)
     pw = (password or "").strip()
     if not pw:
         raise ValueError("Password is required")
+    spd_lim = qos_sync.parse_speed_limit(speed_limit, 0.0)
 
     dup = conn.execute("SELECT 1 FROM ssh_users WHERE LOWER(username) = LOWER(?)", (u,)).fetchone()
     if dup:
@@ -1634,14 +1673,16 @@ def ssh_add(
     sub_tok = new_sub_token(conn)
     conn.execute(
         """
-        INSERT INTO ssh_users (username, password, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token, trial_exp)
-        VALUES (?, ?, 0, ?, ?, ?, 'active', ?, ?, ?, ?)
+        INSERT INTO ssh_users (username, password, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token, trial_exp, speed_limit)
+        VALUES (?, ?, 0, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
         """,
-        (u, pw, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today, sub_tok, trial_exp),
+        (u, pw, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today, sub_tok, trial_exp, spd_lim),
     )
-    audit_msg = f"user={u} trial={t_mins}m gb={gb_limit} ip={ip_limit}" if t_mins > 0 else f"user={u} days={days} gb={gb_limit} ip={ip_limit}"
+    audit_msg = f"user={u} trial={t_mins}m gb={gb_limit} ip={ip_limit} spd={spd_lim}" if t_mins > 0 else f"user={u} days={days} gb={gb_limit} ip={ip_limit} spd={spd_lim}"
     add_audit(conn, owner, "ssh_trial" if t_mins > 0 else "ssh_create", audit_msg, ip)
     conn.commit()
+    if spd_lim > 0:
+        qos_sync.sync_qos(conn)
     sync_all_banners(conn, reload_sshd=True, write_sshd_conf=True)
 
     row = conn.execute("SELECT * FROM ssh_users WHERE username = ?", (u,)).fetchone()
@@ -1668,13 +1709,17 @@ def ssh_edit(conn: sqlite3.Connection, actor_info: dict, username: str, payload:
 
     gb_lim = float(payload["gb_limit"]) if payload.get("gb_limit") not in (None, "") else float(row["gb_limit"])
     ip_lim = int(float(payload["ip_limit"])) if payload.get("ip_limit") not in (None, "") else int(row["ip_limit"])
+    old_spd = float(row["speed_limit"]) if "speed_limit" in row.keys() and row["speed_limit"] else 0.0
+    spd_lim = qos_sync.parse_speed_limit(payload["speed_limit"], old_spd) if "speed_limit" in payload else old_spd
     used_b = 0 if payload.get("reset_quota") else int(row["used_bytes"])
     old_dyn = int(row["dynamic_banner"]) if "dynamic_banner" in row.keys() and row["dynamic_banner"] else 0
     dyn_b = int(bool(payload["dynamic_banner"])) if payload.get("dynamic_banner") is not None else old_dyn
     dyn_changed = dyn_b != old_dyn
 
     status = row["status"]
+    status_changed = False
     if payload.get("status") in ("active", "disabled"):
+        status_changed = payload["status"] != status
         status = payload["status"]
         if status == "disabled":
             subprocess.run(["usermod", "-L", username], stderr=subprocess.DEVNULL)
@@ -1686,19 +1731,21 @@ def ssh_edit(conn: sqlite3.Connection, actor_info: dict, username: str, payload:
     conn.execute(
         """
         UPDATE ssh_users
-           SET password = ?, used_bytes = ?, gb_limit = ?, ip_limit = ?, expiry = ?, status = ?, dynamic_banner = ?
+           SET password = ?, used_bytes = ?, gb_limit = ?, ip_limit = ?, expiry = ?, status = ?, dynamic_banner = ?, speed_limit = ?
          WHERE username = ?
         """,
-        (pw, used_b, max(0.0, gb_lim), max(0, ip_lim), expiry, status, dyn_b, username),
+        (pw, used_b, max(0.0, gb_lim), max(0, ip_lim), expiry, status, dyn_b, spd_lim, username),
     )
     act_tag = f"ssh_{status}" if payload.get("status") else "ssh_edit"
     add_audit(conn, actor_info["username"], act_tag, f"user={username}", ip)
     conn.commit()
+    if spd_lim != old_spd or status_changed:
+        qos_sync.sync_qos(conn)
     sync_all_banners(conn, reload_sshd=dyn_changed, write_sshd_conf=dyn_changed)
 
     snap = read_live_snapshot()
     updated = conn.execute("SELECT * FROM ssh_users WHERE username = ?", (username,)).fetchone()
-    return {"item": format_ssh_row(updated, snap.get("ssh_live", {}))}
+    return {"item": format_ssh_row(updated, snap.get("ssh_live", {})), "cfg": build_cfg_dict(conn)}
 
 
 def ssh_del(conn: sqlite3.Connection, actor_info: dict, username: str, ip: str = "local") -> dict:
@@ -1715,6 +1762,7 @@ def ssh_del(conn: sqlite3.Connection, actor_info: dict, username: str, ip: str =
     conn.execute("DELETE FROM support_messages WHERE thread_id = ?", (f"ssh:{username}",))
     add_audit(conn, actor_info["username"], "ssh_delete", f"user={username}", ip)
     conn.commit()
+    qos_sync.sync_qos(conn)
     sync_all_banners(conn, reload_sshd=True, write_sshd_conf=True)
     return {"ok": True}
 
@@ -1740,6 +1788,7 @@ def format_xray_row(row: sqlite3.Row, xray_live: dict, is_viewer: bool = False) 
         "sub_token": "" if is_viewer else (row["sub_token"] if "sub_token" in row.keys() else ""),
         "trial_exp": int(row["trial_exp"]) if "trial_exp" in row.keys() and row["trial_exp"] else 0,
         "last_online": 0 if is_viewer else last_online,
+        "speed_limit": 0.0 if is_viewer else float(row["speed_limit"] if "speed_limit" in row.keys() and row["speed_limit"] else 0.0),
     }
 
 
@@ -1763,12 +1812,14 @@ def xray_add(
     custom_uuid: str = "",
     ip: str = "local",
     trial_minutes: int = 0,
+    speed_limit: float = 0.0,
 ) -> dict:
     check_write_permission(conn, actor_info, creating=True)
     u = validate_username(username)
     p = (proto or "vless").lower().strip()
     if p not in ("vless", "vmess", "trojan"):
         raise ValueError("Protocol must be vless, vmess, or trojan")
+    spd_lim = qos_sync.parse_speed_limit(speed_limit, 0.0)
 
     uid = (custom_uuid or "").strip() or str(uuid_mod.uuid4())
     if conn.execute("SELECT 1 FROM xray_users WHERE uuid = ?", (uid,)).fetchone():
@@ -1789,12 +1840,12 @@ def xray_add(
     sub_tok = new_sub_token(conn)
     conn.execute(
         """
-        INSERT INTO xray_users (uuid, username, proto, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token, trial_exp)
-        VALUES (?, ?, ?, 0, ?, ?, ?, 'active', ?, ?, ?, ?)
+        INSERT INTO xray_users (uuid, username, proto, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token, trial_exp, speed_limit)
+        VALUES (?, ?, ?, 0, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
         """,
-        (uid, u, p, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today, sub_tok, trial_exp),
+        (uid, u, p, max(0.0, float(gb_limit)), max(0, int(ip_limit)), exp_date, owner, today, sub_tok, trial_exp, spd_lim),
     )
-    audit_msg = f"proto={p} user={u} trial={t_mins}m" if t_mins > 0 else f"proto={p} user={u}"
+    audit_msg = f"proto={p} user={u} trial={t_mins}m spd={spd_lim}" if t_mins > 0 else f"proto={p} user={u} spd={spd_lim}"
     add_audit(conn, owner, "xray_trial" if t_mins > 0 else "xray_create", audit_msg, ip)
     conn.commit()
     sync_xray_config(conn, reload_service=True)
@@ -1827,21 +1878,34 @@ def xray_edit(conn: sqlite3.Connection, actor_info: dict, uuid_key: str, payload
 
     gb_lim = float(payload["gb_limit"]) if payload.get("gb_limit") not in (None, "") else float(row["gb_limit"])
     ip_lim = int(float(payload["ip_limit"])) if payload.get("ip_limit") not in (None, "") else int(row["ip_limit"])
+    old_spd = float(row["speed_limit"]) if "speed_limit" in row.keys() and row["speed_limit"] else 0.0
+    spd_lim = qos_sync.parse_speed_limit(payload["speed_limit"], old_spd) if "speed_limit" in payload else old_spd
     used_b = 0 if payload.get("reset_quota") else int(row["used_bytes"])
     status = payload["status"] if payload.get("status") in ("active", "disabled") else row["status"]
 
     conn.execute(
         """
         UPDATE xray_users
-           SET uuid = ?, username = ?, proto = ?, used_bytes = ?, gb_limit = ?, ip_limit = ?, expiry = ?, status = ?
+           SET uuid = ?, username = ?, proto = ?, used_bytes = ?, gb_limit = ?, ip_limit = ?, expiry = ?, status = ?, speed_limit = ?
          WHERE uuid = ?
         """,
-        (new_uid, new_u, new_p, used_b, max(0.0, gb_lim), max(0, ip_lim), expiry, status, uuid_key),
+        (new_uid, new_u, new_p, used_b, max(0.0, gb_lim), max(0, ip_lim), expiry, status, spd_lim, uuid_key),
     )
     act_tag = f"xray_{status}" if payload.get("status") else "xray_edit"
     add_audit(conn, actor_info["username"], act_tag, f"proto={new_p} user={new_u}", ip)
     conn.commit()
-    sync_xray_config(conn, reload_service=True)
+    only_rate_changed = (
+        new_uid == uuid_key
+        and new_u == row["username"]
+        and new_p == row["proto"]
+        and status == row["status"]
+        and old_spd > 0
+        and spd_lim > 0
+    )
+    if only_rate_changed:
+        qos_sync.sync_qos(conn)
+    else:
+        sync_xray_config(conn, reload_service=True)
 
     snap = read_live_snapshot()
     updated = conn.execute("SELECT * FROM xray_users WHERE uuid = ?", (new_uid,)).fetchone()
@@ -3227,6 +3291,7 @@ def main():
     p_sadd.add_argument("--days", type=int, default=30)
     p_sadd.add_argument("--gb-limit", type=float, default=0.0)
     p_sadd.add_argument("--ip-limit", type=int, default=2)
+    p_sadd.add_argument("--speed-limit", type=float, default=0.0)
     p_sadd.add_argument("--trial-minutes", type=int, default=0)
 
     p_sedit = sub.add_parser("ssh-edit")
@@ -3243,6 +3308,7 @@ def main():
     p_xadd.add_argument("--days", type=int, default=30)
     p_xadd.add_argument("--gb-limit", type=float, default=0.0)
     p_xadd.add_argument("--ip-limit", type=int, default=2)
+    p_xadd.add_argument("--speed-limit", type=float, default=0.0)
     p_xadd.add_argument("--uuid", default="")
     p_xadd.add_argument("--trial-minutes", type=int, default=0)
 
@@ -3332,6 +3398,7 @@ def main():
     p_2fa.add_argument("--decision", choices=["approve", "reject"], required=True)
 
     sub.add_parser("license-check")
+    sub.add_parser("qos-sync")
 
     args = parser.parse_args()
 
@@ -3378,7 +3445,7 @@ def main():
         elif args.cmd == "ssh-list":
             out = ssh_list(conn, actor_info)
         elif args.cmd == "ssh-add":
-            out = ssh_add(conn, actor_info, args.username, args.password, args.days, args.gb_limit, args.ip_limit, ip=cip, trial_minutes=args.trial_minutes)
+            out = ssh_add(conn, actor_info, args.username, args.password, args.days, args.gb_limit, args.ip_limit, ip=cip, trial_minutes=args.trial_minutes, speed_limit=args.speed_limit)
         elif args.cmd == "ssh-edit":
             out = ssh_edit(conn, actor_info, args.username, json.loads(args.json), ip=cip)
         elif args.cmd == "ssh-del":
@@ -3386,10 +3453,12 @@ def main():
         elif args.cmd == "xray-sync":
             sync_xray_config(conn, reload_service=True)
             out = {"ok": True}
+        elif args.cmd == "qos-sync":
+            out = qos_sync.sync_qos(conn, force=True)
         elif args.cmd == "xray-list":
             out = xray_list(conn, actor_info)
         elif args.cmd == "xray-add":
-            out = xray_add(conn, actor_info, args.username, args.proto, args.days, args.gb_limit, args.ip_limit, args.uuid, ip=cip, trial_minutes=args.trial_minutes)
+            out = xray_add(conn, actor_info, args.username, args.proto, args.days, args.gb_limit, args.ip_limit, args.uuid, ip=cip, trial_minutes=args.trial_minutes, speed_limit=args.speed_limit)
         elif args.cmd == "xray-edit":
             out = xray_edit(conn, actor_info, args.uuid, json.loads(args.json), ip=cip)
         elif args.cmd == "xray-del":

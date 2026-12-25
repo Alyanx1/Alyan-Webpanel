@@ -627,6 +627,15 @@
     const exactTitle = new Date(t * 1000).toLocaleString();
     return `<div class="acc-last" title="Last seen: ${esc(exactTitle)}"><i class="dot"></i><span>Last online <b>${esc(fmtLastOnline(t))}</b></span></div>`;
   };
+  const fmtCapMbps = (v) => {
+    const n = Number(v || 0);
+    if (!n || n <= 0) return 'Unlimited';
+    return `${Number.isInteger(n) ? n : Number(n.toFixed(2))}Mbps`;
+  };
+  const speedCapBadgeHtml = (u) => {
+    const n = Number(u && u.speed_limit ? u.speed_limit : 0);
+    return n > 0 ? `<span class="pill cap" title="Download Speed Cap">Cap:${fmtCapMbps(n)}</span>` : '';
+  };
 
   function renderQrSvg(text) {
     const N = 29;
@@ -821,6 +830,7 @@
       `📅 Expiry     : ${u.expiry} (${daysLeft(u.expiry)}d)`,
       `📊 Data Limit : ${u.gb_limit > 0 ? u.gb_limit + ' GB' : 'Unlimited'}`,
       `📱 IP Limit   : ${u.ip_limit > 0 ? u.ip_limit : 'Unlimited'}`,
+      `⚡ Speed Cap  : ${u.speed_limit > 0 ? fmtCapMbps(u.speed_limit) + ' (DL)' : 'Unlimited'}`,
       ...(subUrl ? [`🔗 Sub Page   : ${subUrl}`] : []),
       '────────── PORTS ───────────',
       '🖥️ SSH Direct : 22, 109, 143',
@@ -1100,6 +1110,34 @@
       return (cnt > 0 || ipsLen > 0) ? 0 : 1;
     };
     return arr.slice().sort((a, b) => rank(a) - rank(b));
+  }
+  function speedCapFieldHtml(existing = null) {
+    const curSpd = existing && existing.speed_limit ? Number(existing.speed_limit) : 0;
+    const presets = [0, 2, 5, 10, 20];
+    return `
+      <label class="field">
+        <span>Download Speed Cap (Mbps · 0=∞)</span>
+        <div class="stepper"><button type="button">−</button><input name="speed_limit" id="spdCapInp" type="number" min="0" step="any" value="${curSpd}" data-step="1" placeholder="0"/><button type="button">+</button></div>
+        <div class="chip-row" style="margin-top:6px">
+          ${presets.map(v => `<button type="button" class="chip-btn ${v === curSpd ? 'on' : ''}" data-spd="${v}">${v === 0 ? 'Unlimited (0)' : v + ' Mbps'}</button>`).join('')}
+        </div>
+      </label>`;
+  }
+  function bindSpeedCapField(root) {
+    const inp = $('#spdCapInp', root);
+    if (!inp) return;
+    const chips = $$('[data-spd]', root);
+    const syncChips = () => {
+      const cur = Number(inp.value || 0);
+      chips.forEach(c => c.classList.toggle('on', Number(c.dataset.spd) === cur));
+    };
+    chips.forEach(c => {
+      c.onclick = () => {
+        inp.value = c.dataset.spd;
+        syncChips();
+      };
+    });
+    inp.addEventListener('input', syncChips);
   }
   function dataResetBoxHtml(existing) {
     if (!existing) return '';
@@ -1589,7 +1627,7 @@
         items.filter(u => u.username.toLowerCase().includes(STATE.searchSsh.toLowerCase()))
       );
       const timeBucket = Math.floor(Date.now() / 15000);
-      const renderKey = timeBucket + '|' + filtered.map(u => `${u.username}:${u.status}:${u.online}:${u.used_bytes}:${u.bps||0}:${u.last_online||0}:${(u.ips||[]).join(',')}`).join('|');
+      const renderKey = timeBucket + '|' + filtered.map(u => `${u.username}:${u.status}:${u.online}:${u.used_bytes}:${u.bps||0}:${u.last_online||0}:${u.speed_limit||0}:${(u.ips||[]).join(',')}`).join('|');
       if (host._lastRenderKey === renderKey) return;
       host._lastRenderKey = renderKey;
 
@@ -1622,7 +1660,7 @@
           <div class="acc-top">
             ${hexAvatar(u.username[0].toUpperCase(), !isDis && onlineCnt > 0)}
             <div>
-              <div class="acc-n">${esc(u.username)} ${badgeHtml} ${u.trial_exp > 0 ? `<span class="pill lit">TRIAL · ${fmtTrialLeft(u.trial_exp)}</span>` : ''}</div>
+              <div class="acc-n">${esc(u.username)} ${badgeHtml} ${speedCapBadgeHtml(u)} ${u.trial_exp > 0 ? `<span class="pill lit">TRIAL · ${fmtTrialLeft(u.trial_exp)}</span>` : ''}</div>
               <div class="acc-m">owner <b>${esc(u.owner)}</b> · ${u.trial_exp > 0 ? `auto-del in <b>${fmtTrialLeft(u.trial_exp)}</b>` : `exp <b>${esc(u.expiry)}</b> (${daysLeft(u.expiry)}d)`}</div>
               ${lastOnlineHtml(u.last_online, onlineCnt, isDis)}
             </div>
@@ -1705,7 +1743,7 @@
           <div class="tk-row"><span>Password</span><b>${esc(u.password || '••••')}</b><button class="icon-btn sm" data-cp="${esc(u.password || '')}">${ic('copy')}</button></div>
           <div class="tk-row"><span>Host / SNI</span><b>${esc(STATE.cfg.domain)}</b><button class="icon-btn sm" data-cp="${esc(STATE.cfg.domain)}">${ic('copy')}</button></div>
           <div class="tk-row"><span>Expiry</span><b>${esc(u.expiry)} (${daysLeft(u.expiry)}d)</b><span></span></div>
-          <div class="tk-row"><span>Limits</span><b>${u.gb_limit > 0 ? u.gb_limit + ' GB' : 'Unlimited'} · ${u.ip_limit > 0 ? u.ip_limit + ' Users' : 'Unlimited Users'}</b><span></span></div>
+          <div class="tk-row"><span>Limits</span><b>${u.gb_limit > 0 ? u.gb_limit + ' GB' : 'Unlimited'} · ${u.ip_limit > 0 ? u.ip_limit + ' Users' : 'Unlimited Users'} · ${u.speed_limit > 0 ? fmtCapMbps(u.speed_limit) + ' DL' : 'No Speed Cap'}</b><span></span></div>
           ${subUrl ? `
           <div class="tk-sec"></div>
           <div class="tk-label">CLIENT SUBSCRIPTION / STATUS LINK</div>
@@ -1745,6 +1783,7 @@
           <label class="field"><span>GB (0=∞)</span><div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" step="any" value="${existing ? existing.gb_limit : 0}" data-step="10"/><button type="button">+</button></div></label>
           <label class="field"><span>User Limit (0=∞)</span><div class="stepper"><button type="button">−</button><input name="ip_limit" type="number" min="0" value="${existing ? existing.ip_limit : 2}" data-step="1"/><button type="button">+</button></div></label>
         </div>
+        ${speedCapFieldHtml(existing)}
         ${dataResetBoxHtml(existing)}
         <div class="foot">
           <button type="button" class="btn" id="sshCancel">Cancel</button>
@@ -1752,6 +1791,7 @@
         </div>
       </form>`);
     bindSteppers($('#sheet'));
+    bindSpeedCapField($('#sheet'));
     if (existing) {
       bindDataResetFlow({
         root: $('#sheet'),
@@ -1873,7 +1913,7 @@
         protoAll.filter(u => (u.username || '').toLowerCase().includes(q))
       );
       const timeBucket = Math.floor(Date.now() / 15000);
-      const renderKey = timeBucket + '|' + list.map(u => `${u.uuid}:${u.status}:${u.online}:${u.used_bytes}:${u.bps||0}:${u.last_online||0}:${(u.ips||[]).join(',')}`).join('|');
+      const renderKey = timeBucket + '|' + list.map(u => `${u.uuid}:${u.status}:${u.online}:${u.used_bytes}:${u.bps||0}:${u.last_online||0}:${u.speed_limit||0}:${(u.ips||[]).join(',')}`).join('|');
       if (host._lastRenderKey === renderKey) return;
       host._lastRenderKey = renderKey;
 
@@ -1907,7 +1947,7 @@
           <div class="acc-top">
             ${hexAvatar(u.username[0].toUpperCase(), !isDis && onlineCnt > 0)}
             <div>
-              <div class="acc-n">${esc(u.username)} ${badgeHtml} ${u.trial_exp > 0 ? `<span class="pill lit">TRIAL</span>` : ''}</div>
+              <div class="acc-n">${esc(u.username)} ${badgeHtml} ${speedCapBadgeHtml(u)} ${u.trial_exp > 0 ? `<span class="pill lit">TRIAL</span>` : ''}</div>
               <div class="acc-m"><b>${esc(u.proto.toUpperCase())}</b> · cap <b>${u.ip_limit > 0 ? u.ip_limit + ' Users' : 'Unlimited'}</b> · ${u.trial_exp > 0 ? 'auto-del' : `exp <b>${esc(u.expiry)}</b>`}</div>
               ${lastOnlineHtml(u.last_online, onlineCnt, isDis)}
               <div class="uuid" data-cpuuid="${esc(u.uuid)}">${esc(u.uuid.slice(0, 18))}… ${ic('copy')}</div>
@@ -2043,6 +2083,7 @@
           <label class="field"><span>GB (0=∞)</span><div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" step="any" value="${existing ? existing.gb_limit : 0}" data-step="10"/><button type="button">+</button></div></label>
           <label class="field"><span>User Limit (0=∞)</span><div class="stepper"><button type="button">−</button><input name="ip_limit" type="number" min="0" value="${existing ? existing.ip_limit : 2}" data-step="1"/><button type="button">+</button></div></label>
         </div>
+        ${speedCapFieldHtml(existing)}
         ${dataResetBoxHtml(existing)}
         <div class="foot">
           <button type="button" class="btn" id="xCancel">Cancel</button>
@@ -2050,6 +2091,7 @@
         </div>
       </form>`);
     bindSteppers($('#sheet'));
+    bindSpeedCapField($('#sheet'));
     if (existing) {
       bindDataResetFlow({
         root: $('#sheet'),
