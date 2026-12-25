@@ -8,6 +8,14 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  let PAN_PAUSE_UNTIL = 0;
+  const markPanActivity = () => { PAN_PAUSE_UNTIL = performance.now() + 160; };
+  window.addEventListener('scroll', markPanActivity, { passive: true });
+  window.addEventListener('touchmove', markPanActivity, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('scroll', markPanActivity, { passive: true });
+    window.visualViewport.addEventListener('resize', markPanActivity, { passive: true });
+  }
 
   /* ─── 9 Custom Animated Sidebar Logos ─── */
   const NAV_ICONS = {
@@ -495,12 +503,14 @@
     const resize = () => {
       const w = glCanvas.clientWidth || 256;
       const h = glCanvas.clientHeight || 720;
-      const scale = Math.min(1.5, Math.max(0.85, (window.devicePixelRatio || 1) * 0.65));
-      glCanvas.width = Math.max(180, Math.round(w * scale));
-      glCanvas.height = Math.max(360, Math.round(h * scale));
+      const scale = Math.min(1.1, Math.max(0.7, (window.devicePixelRatio || 1) * 0.55));
+      const gw = Math.max(160, Math.round(w * scale));
+      const gh = Math.max(320, Math.round(h * scale));
+      if (glCanvas.width !== gw) glCanvas.width = gw;
+      if (glCanvas.height !== gh) glCanvas.height = gh;
       if (sparkCanvas) {
-        sparkCanvas.width = w;
-        sparkCanvas.height = h;
+        if (sparkCanvas.width !== w) sparkCanvas.width = w;
+        if (sparkCanvas.height !== h) sparkCanvas.height = h;
       }
     };
     resize();
@@ -513,14 +523,16 @@
 
     let raf = 0;
     let lastSp = 0;
+    let lastGl = 0;
     const t0 = performance.now();
     const sbEl = glCanvas.closest('.sidebar');
 
     const frame = (now) => {
       if (!glCanvas.isConnected) return;
       raf = requestAnimationFrame(frame);
-      if (document.hidden) return;
+      if (document.hidden || now < PAN_PAUSE_UNTIL || (now - lastGl) < 33) return;
       if (sbEl && window.innerWidth <= 920 && !sbEl.classList.contains('open')) return;
+      lastGl = now;
 
       const t = (now - t0) * 0.001;
       gl.viewport(0, 0, glCanvas.width, glCanvas.height);
@@ -1230,12 +1242,16 @@
   function initEmbers() {
     const cv = $('#embers'); if (!cv) return;
     const ctx = cv.getContext('2d'); let w = 0, h = 0, lastDraw = 0;
-    const resize = () => { w = cv.width = window.innerWidth; h = cv.height = window.innerHeight; };
+    const resize = () => {
+      const nw = window.innerWidth, nh = window.innerHeight;
+      if (w !== nw) w = cv.width = nw;
+      if (h !== nh) h = cv.height = nh;
+    };
     resize(); window.addEventListener('resize', resize, { passive: true });
-    const sparks = Array.from({ length: 22 }, () => ({ x: Math.random() * w, y: Math.random() * h, r: 0.9 + Math.random() * 1.8, vy: 0.4 + Math.random() * 0.9, vx: (Math.random() - 0.5) * 0.4, a: 0.22 + Math.random() * 0.45, hue: 12 + Math.random() * 32 }));
+    const sparks = Array.from({ length: 20 }, () => ({ x: Math.random() * w, y: Math.random() * h, r: 0.9 + Math.random() * 1.8, vy: 0.4 + Math.random() * 0.9, vx: (Math.random() - 0.5) * 0.4, a: 0.22 + Math.random() * 0.45, hue: 12 + Math.random() * 32 }));
     const draw = (now = 0) => {
       requestAnimationFrame(draw);
-      if (document.hidden || (now - lastDraw) < 32) return;
+      if (document.hidden || now < PAN_PAUSE_UNTIL || (now - lastDraw) < 42) return;
       lastDraw = now;
       ctx.clearRect(0, 0, w, h);
       for (const p of sparks) {
