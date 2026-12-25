@@ -506,14 +506,27 @@ a { color: var(--amber); }
 .btn-toggle-off:hover { color: #fff; border-color: rgba(255, 65, 65, .8); background: rgba(255, 35, 35, .22); box-shadow: 0 0 14px rgba(255, 40, 40, .28); }
 .btn-toggle-on { color: var(--amber); border-color: rgba(255, 176, 0, .42); background: rgba(255, 176, 0, .10); }
 .btn-toggle-on:hover { color: #fff8e6; border-color: rgba(255, 190, 40, .82); background: rgba(255, 176, 0, .22); box-shadow: 0 0 14px rgba(255, 176, 0, .30); }
-.acc-top { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; }
+.acc-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.acc-top > div { min-width: 0; }
 .hexav { width: 46px; height: 50px; flex: none; display: block; background: none !important; }
 .hexav-svg { width: 46px; height: 50px; display: block; overflow: visible; filter: drop-shadow(0 4px 10px rgba(255, 70, 0, .28)); }
 .hexav.ash .hexav-svg { filter: none; }
 
-.acc-n { font: 600 16px var(--f-display); display: flex; align-items: center; gap: 8px; }
-.acc-m { font-size: 11.5px; color: var(--dim); font-family: var(--f-mono); }
+.acc-n { font: 600 16px var(--f-display); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.acc-m { font-size: 11.5px; color: var(--dim); font-family: var(--f-mono); line-height: 1.4; overflow-wrap: anywhere; }
 .acc-m b { color: var(--muted); font-weight: 500; }
+.acc-last {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 4px;
+  padding: 2px 8px; border-radius: 999px; max-width: 100%;
+  background: rgba(255, 255, 255, .03); border: 1px solid var(--line);
+  font: 500 11px/1.35 var(--f-mono); color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.acc-last b { color: var(--text); font-weight: 600; }
+.acc-last.is-live { background: rgba(255, 176, 0, .09); border-color: rgba(255, 176, 0, .28); color: var(--amber); }
+.acc-last.is-live b { color: var(--gold); }
+.acc-last.is-never { color: var(--dim); opacity: .82; }
+.acc-last.is-never b { color: var(--dim); font-weight: 500; }
 .meter { display: grid; gap: 6px; }
 .meter-h { display: flex; justify-content: space-between; font: 500 11.5px var(--f-mono); color: var(--muted); }
 .meter-h b { color: var(--text); font-weight: 600; }

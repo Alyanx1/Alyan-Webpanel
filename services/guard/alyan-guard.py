@@ -59,6 +59,8 @@ WSD_PORT_LAST_BYTES: dict[str, int] = {}
 PID_LAST_IO_BYTES: dict[int, int] = {}
 
 SSH_IP_STRIKES: dict[str, int] = {}
+SSH_LAST_FLUSH: dict[str, tuple[int, bool]] = {}
+XRAY_LAST_FLUSH: dict[str, tuple[int, bool]] = {}
 LAST_SPEED_TS: float = 0.0
 SSH_SPEED_EMA: dict[str, float] = {}
 XRAY_SPEED_EMA: dict[str, float] = {}
@@ -117,6 +119,38 @@ def _smooth_bps(cache: dict[str, float], key: str, delta_b: int, dt_s: float) ->
         ema = 0.0
     cache[key] = ema
     return int(ema)
+
+
+def _track_last_online(
+    conn: sqlite3.Connection,
+    table: str,
+    pk_col: str,
+    pk_val: str,
+    row: sqlite3.Row,
+    is_online: bool,
+    seen_ts: int,
+    flush_cache: dict[str, tuple[int, bool]],
+) -> int:
+    """Record exact online/disconnect timestamps without per-tick SQLite write thrashing."""
+    has_col = "last_online" in row.keys()
+    db_ts = int(row["last_online"] or 0) if has_col else 0
+    prev_ts, prev_on = flush_cache.get(pk_val, (db_ts, False))
+    eff_ts = max(db_ts, prev_ts)
+    flush_needed = False
+    if is_online:
+        eff_ts = max(eff_ts, seen_ts)
+        if not prev_on or (eff_ts - prev_ts) >= 30:
+            flush_needed = True
+    elif prev_on:
+        if seen_ts > 0:
+            eff_ts = max(eff_ts, seen_ts)
+        flush_needed = True
+    if flush_needed and has_col:
+        conn.execute(f"UPDATE {table} SET last_online = ? WHERE {pk_col} = ?", (eff_ts, pk_val))
+        flush_cache[pk_val] = (eff_ts, is_online)
+    elif is_online != prev_on or pk_val not in flush_cache:
+        flush_cache[pk_val] = (prev_ts, is_online)
+    return eff_ts
 
 XRAY_BIN = Path("/usr/local/bin/xray")
 XRAY_ACCESS_LOG = Path("/var/log/xray/access.log")
@@ -685,6 +719,7 @@ def enforce_cycle():
         managed_ssh = {r["username"] for r in ssh_rows}
         ssh_sessions, ssh_deltas = scan_ssh_sessions(managed_ssh, hap_loop_ips)
         ssh_bps: dict[str, int] = {}
+        ssh_last_online: dict[str, int] = {}
 
         # ─── 1. Enforce SSH Quotas, Expiry & Strict IP Limit Auto-Disable ───
         for r in ssh_rows:
@@ -692,6 +727,7 @@ def enforce_cycle():
             trial_exp = int(r["trial_exp"] or 0) if "trial_exp" in r.keys() else 0
             if trial_exp > 0 and now_wall >= trial_exp:
                 SSH_IP_STRIKES.pop(uname, None)
+                SSH_LAST_FLUSH.pop(uname, None)
                 for s in ssh_sessions.get(uname, []):
                     if s.get("pid"):
                         subprocess.run(["kill", "-9", str(s["pid"])], stderr=subprocess.DEVNULL)
@@ -716,12 +752,14 @@ def enforce_cycle():
                     if s.get("pid"):
                         subprocess.run(["kill", "-9", str(s["pid"])], stderr=subprocess.DEVNULL)
                 ssh_sessions[uname] = []
+                ssh_last_online[uname] = _track_last_online(conn, "ssh_users", "username", uname, r, False, now_wall, SSH_LAST_FLUSH)
                 continue
 
             gb_lim = float(r["gb_limit"] or 0)
             user_lim = int(r["ip_limit"] or 0)
             conns = ssh_sessions.get(uname, [])
             session_count = len(conns)
+            ssh_last_online[uname] = _track_last_online(conn, "ssh_users", "username", uname, r, session_count > 0, now_wall, SSH_LAST_FLUSH)
 
             reason = None
             if r["expiry"] and r["expiry"] < today:
@@ -754,6 +792,7 @@ def enforce_cycle():
                     if s.get("pid"):
                         subprocess.run(["kill", "-9", str(s["pid"])], stderr=subprocess.DEVNULL)
                 ssh_sessions[uname] = []
+                ssh_last_online[uname] = _track_last_online(conn, "ssh_users", "username", uname, r, False, now_wall, SSH_LAST_FLUSH)
                 send_telegram_alert(bot_cfg, reason)
 
         # ─── 2. Scan Xray Live Sessions & Byte Counters (Dual-Timestamp Engine) ───
@@ -866,6 +905,7 @@ def enforce_cycle():
 
                 if x_trial_exp > 0 and now_wall >= x_trial_exp:
                     XRAY_IP_STRIKES.pop(x_uuid, None)
+                    XRAY_LAST_FLUSH.pop(x_uuid, None)
                     XRAY_RECENT_IPS.pop(x_email, None)
                     xray_live.pop(x_uuid, None)
                     conn.execute("DELETE FROM xray_users WHERE uuid = ?", (x_uuid,))
@@ -908,11 +948,15 @@ def enforce_cycle():
                 is_active = (xr["status"] == "active")
                 dx = xray_deltas.get(x_email, 0) if "xray_deltas" in locals() else 0
                 xbps = _smooth_bps(XRAY_SPEED_EMA, x_uuid, dx, dt_spd) if (is_active and active_count > 0) else 0
+                x_online_now = is_active and (active_count > 0 or dx > 0)
+                x_seen_ts = int(max(active.values())) if active else (now_wall if x_online_now else 0)
+                x_lo_ts = _track_last_online(conn, "xray_users", "uuid", x_uuid, xr, x_online_now, x_seen_ts, XRAY_LAST_FLUSH)
 
                 xray_live[x_uuid] = {
                     "online": active_count if is_active else 0,
                     "ips": clean_user_ips if is_active else [],
                     "bps": xbps,
+                    "last_online": x_lo_ts,
                 }
 
                 if not is_active:
@@ -933,12 +977,13 @@ def enforce_cycle():
 
                 if x_reason:
                     XRAY_IP_STRIKES.pop(x_uuid, None)
+                    x_lo_ts = _track_last_online(conn, "xray_users", "uuid", x_uuid, xr, False, x_seen_ts, XRAY_LAST_FLUSH)
                     conn.execute("UPDATE xray_users SET status = 'disabled' WHERE uuid = ?", (x_uuid,))
                     conn.execute(
                         "INSERT INTO audit_log (created_at, actor, action, detail, ip) VALUES (?, 'alyan-guard', 'xray_disable', ?, 'local')",
                         (dt.datetime.now().strftime("%H:%M:%S"), x_reason),
                     )
-                    xray_live[x_uuid] = {"online": 0, "ips": []}
+                    xray_live[x_uuid] = {"online": 0, "ips": [], "bps": 0, "last_online": x_lo_ts}
                     XRAY_RECENT_IPS.pop(x_email, None)
                     xray_resync_needed = True
                     send_telegram_alert(bot_cfg, x_reason)
@@ -1117,7 +1162,12 @@ def enforce_cycle():
     ssh_live = {}
     for uname, conns in ssh_sessions.items():
         ips = sorted({c["ip"] for c in conns if c.get("ip")})
-        ssh_live[uname] = {"online": len(conns), "ips": ips, "bps": ssh_bps.get(uname, 0)}
+        ssh_live[uname] = {
+            "online": len(conns),
+            "ips": ips,
+            "bps": ssh_bps.get(uname, 0),
+            "last_online": ssh_last_online.get(uname, 0),
+        }
 
     now_int = int(time.time())
     snapshot = {

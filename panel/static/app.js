@@ -605,6 +605,28 @@
     if (m > 0) return `${m}m`;
     return `${sec}s`;
   };
+  const fmtLastOnline = (ts) => {
+    const t = Number(ts || 0);
+    if (!t || t <= 0) return 'Never';
+    const diff = Math.max(0, Math.floor(Date.now() / 1000) - t);
+    if (diff < 10) return 'just now';
+    if (diff < 60) return `${diff}s ago`;
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    return `${Math.floor(diff / 86400)}d ago`;
+  };
+  const lastOnlineHtml = (ts, onlineCnt, isDis) => {
+    const liveNow = !isDis && onlineCnt > 0;
+    const t = Number(ts || 0);
+    if (liveNow) {
+      return `<div class="acc-last is-live" title="Currently active"><i class="dot lit"></i><span>Online <b>now</b></span></div>`;
+    }
+    if (!t || t <= 0) {
+      return `<div class="acc-last is-never" title="No connection recorded yet"><i class="dot"></i><span>Last online <b>Never</b></span></div>`;
+    }
+    const exactTitle = new Date(t * 1000).toLocaleString();
+    return `<div class="acc-last" title="Last seen: ${esc(exactTitle)}"><i class="dot"></i><span>Last online <b>${esc(fmtLastOnline(t))}</b></span></div>`;
+  };
 
   function renderQrSvg(text) {
     const N = 29;
@@ -1566,7 +1588,8 @@
       const filtered = sortAccountsOnlineFirst(
         items.filter(u => u.username.toLowerCase().includes(STATE.searchSsh.toLowerCase()))
       );
-      const renderKey = filtered.map(u => `${u.username}:${u.status}:${u.online}:${u.used_bytes}:${u.bps||0}:${(u.ips||[]).join(',')}`).join('|');
+      const timeBucket = Math.floor(Date.now() / 15000);
+      const renderKey = timeBucket + '|' + filtered.map(u => `${u.username}:${u.status}:${u.online}:${u.used_bytes}:${u.bps||0}:${u.last_online||0}:${(u.ips||[]).join(',')}`).join('|');
       if (host._lastRenderKey === renderKey) return;
       host._lastRenderKey = renderKey;
 
@@ -1601,6 +1624,7 @@
             <div>
               <div class="acc-n">${esc(u.username)} ${badgeHtml} ${u.trial_exp > 0 ? `<span class="pill lit">TRIAL · ${fmtTrialLeft(u.trial_exp)}</span>` : ''}</div>
               <div class="acc-m">owner <b>${esc(u.owner)}</b> · ${u.trial_exp > 0 ? `auto-del in <b>${fmtTrialLeft(u.trial_exp)}</b>` : `exp <b>${esc(u.expiry)}</b> (${daysLeft(u.expiry)}d)`}</div>
+              ${lastOnlineHtml(u.last_online, onlineCnt, isDis)}
             </div>
           </div>
           <div class="meter">
@@ -1848,7 +1872,8 @@
       const list = sortAccountsOnlineFirst(
         protoAll.filter(u => (u.username || '').toLowerCase().includes(q))
       );
-      const renderKey = list.map(u => `${u.uuid}:${u.status}:${u.online}:${u.used_bytes}:${u.bps||0}:${(u.ips||[]).join(',')}`).join('|');
+      const timeBucket = Math.floor(Date.now() / 15000);
+      const renderKey = timeBucket + '|' + list.map(u => `${u.uuid}:${u.status}:${u.online}:${u.used_bytes}:${u.bps||0}:${u.last_online||0}:${(u.ips||[]).join(',')}`).join('|');
       if (host._lastRenderKey === renderKey) return;
       host._lastRenderKey = renderKey;
 
@@ -1884,6 +1909,7 @@
             <div>
               <div class="acc-n">${esc(u.username)} ${badgeHtml} ${u.trial_exp > 0 ? `<span class="pill lit">TRIAL</span>` : ''}</div>
               <div class="acc-m"><b>${esc(u.proto.toUpperCase())}</b> · cap <b>${u.ip_limit > 0 ? u.ip_limit + ' Users' : 'Unlimited'}</b> · ${u.trial_exp > 0 ? 'auto-del' : `exp <b>${esc(u.expiry)}</b>`}</div>
+              ${lastOnlineHtml(u.last_online, onlineCnt, isDis)}
               <div class="uuid" data-cpuuid="${esc(u.uuid)}">${esc(u.uuid.slice(0, 18))}… ${ic('copy')}</div>
             </div>
           </div>

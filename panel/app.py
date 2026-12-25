@@ -566,12 +566,19 @@ def overlay_live_items(data: dict[str, Any], snap_key: str, id_field: str, is_vi
             r["ips"] = []
             r["bps"] = 0
             r["ip_isps"] = {}
+            if not is_viewer:
+                live_lo = int((live_map.get(r.get(id_field, ""), {}) or {}).get("last_online", 0) or 0)
+                db_lo = int(r.get("last_online", 0) or 0)
+                r["last_online"] = max(db_lo, live_lo)
         else:
             live = live_map.get(r.get(id_field, ""), {})
             ips = list(live.get("ips", []))
             r["online"] = int(live.get("online", 0))
             r["ips"] = ips
             r["bps"] = int(live.get("bps", 0))
+            live_lo = int(live.get("last_online", 0) or 0)
+            db_lo = int(r.get("last_online", 0) or 0)
+            r["last_online"] = int(time.time()) if r["online"] > 0 else max(db_lo, live_lo)
             ip_isps: dict[str, str] = {}
             for ip in ips:
                 if ip in ISP_CACHE:
