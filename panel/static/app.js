@@ -1559,14 +1559,14 @@
     if (!isViewer) {
       const btnAdd = $('#btnAddSsh'); if (btnAdd) btnAdd.onclick = () => openSshForm();
       const btnTr = $('#btnSshTrial'); if (btnTr) btnTr.onclick = () => openTrialForm('ssh', 'ssh', renderTunnels);
-      const btnLive = $('#btnLiveIps'); if (btnLive) btnLive.onclick = () => openSheet('Live Connected SSH IPs', 'REAL-IP CORRELATOR · LIVE 2S', `<div id="sshLiveSheetBody">${sshSheetHtml(getLiveIps())}</div>`);
-      const btnUsers = $('#btnLiveUsers'); if (btnUsers) btnUsers.onclick = () => openSheet('Live Connected SSH Users', 'REAL-TIME ACTIVE SESSIONS · LIVE 2S', `<div id="sshUsersSheetBody">${sshUsersSheetHtml(getLiveUsersList())}</div>`);
+      const btnLive = $('#btnLiveIps'); if (btnLive) btnLive.onclick = () => openSheet('Live Connected SSH IPs', 'REAL-IP CORRELATOR · LIVE', `<div id="sshLiveSheetBody">${sshSheetHtml(getLiveIps())}</div>`);
+      const btnUsers = $('#btnLiveUsers'); if (btnUsers) btnUsers.onclick = () => openSheet('Live Connected SSH Users', 'REAL-TIME ACTIVE SESSIONS · LIVE', `<div id="sshUsersSheetBody">${sshUsersSheetHtml(getLiveUsersList())}</div>`);
     }
 
     $('#view').innerHTML = `
       <div class="toolbar">
         <div class="search">${ic('search')}<input id="sshSearch" placeholder="Search SSH account…" value="${esc(STATE.searchSsh)}"/></div>
-        <span class="live" id="sshLiveMeta"><i class="dot lit"></i> ${items.length} accounts · live 2s</span>
+        <span class="live" id="sshLiveMeta"><i class="dot lit"></i> ${items.length} accounts · live</span>
       </div>
       <div id="sshCardsHost"></div>`;
 
@@ -1579,7 +1579,7 @@
       const liveUsersTxt = $('#btnLiveUsersTxt');
       if (liveUsersTxt) liveUsersTxt.textContent = `Live Users (${getLiveUsersTotal()})`;
       const liveMeta = $('#sshLiveMeta');
-      if (liveMeta) liveMeta.innerHTML = `<i class="dot lit"></i> ${items.length} accounts · live 2s`;
+      if (liveMeta) liveMeta.innerHTML = `<i class="dot lit"></i> ${items.length} accounts · live`;
       const openModalBody = $('#sshLiveSheetBody');
       if (openModalBody) openModalBody.innerHTML = sshSheetHtml(liveIps);
       const openUsersModalBody = $('#sshUsersSheetBody');
@@ -1831,8 +1831,8 @@
       if (!isViewer) {
         const btnAdd = $('#btnAddXray'); if (btnAdd) btnAdd.onclick = () => openXrayForm(STATE.xrayProto || 'vless');
         const btnTr = $('#btnXrayTrial'); if (btnTr) btnTr.onclick = () => openTrialForm('xray', STATE.xrayProto || 'vless', renderXray);
-        const btnLive = $('#btnXrayLiveIps'); if (btnLive) btnLive.onclick = () => openSheet('Live Connected Xray IPs', 'REAL-IP CORRELATOR · LIVE 2S', `<div id="xrayLiveSheetBody">${xraySheetHtml(getLiveIps())}</div>`);
-        const btnXUsers = $('#btnXrayLiveUsers'); if (btnXUsers) btnXUsers.onclick = () => openSheet(`Live Connected ${curP} Users`, 'REAL-TIME ACTIVE SESSIONS · LIVE 2S', `<div id="xrayUsersSheetBody">${xrayUsersSheetHtml(getXrayLiveUsersList())}</div>`);
+        const btnLive = $('#btnXrayLiveIps'); if (btnLive) btnLive.onclick = () => openSheet('Live Connected Xray IPs', 'REAL-IP CORRELATOR · LIVE', `<div id="xrayLiveSheetBody">${xraySheetHtml(getLiveIps())}</div>`);
+        const btnXUsers = $('#btnXrayLiveUsers'); if (btnXUsers) btnXUsers.onclick = () => openSheet(`Live Connected ${curP} Users`, 'REAL-TIME ACTIVE SESSIONS · LIVE', `<div id="xrayUsersSheetBody">${xrayUsersSheetHtml(getXrayLiveUsersList())}</div>`);
       }
     };
     syncBayHeader();
@@ -1846,7 +1846,7 @@
           ${protos.map(p => `<button type="button" class="${p === (STATE.xrayProto || 'vless') ? 'on' : ''}" data-xp="${p}">${p.toUpperCase()}</button>`).join('')}
         </div>
         <div class="search">${ic('search')}<input id="xraySearch" placeholder="Search ${curP} client…" value="${esc(STATE.searchXray || '')}"/></div>
-        <span class="live" id="xrayLiveMeta"><i class="dot lit"></i> 0 clients · live 2s</span>
+        <span class="live" id="xrayLiveMeta"><i class="dot lit"></i> 0 clients · live</span>
       </div>
       <div id="xrayCardsHost"></div>`;
 
@@ -1866,7 +1866,7 @@
       const curP = (STATE.xrayProto || 'vless').toUpperCase();
       const protoAll = items.filter(u => u.proto === (STATE.xrayProto || 'vless'));
       const liveMeta = $('#xrayLiveMeta');
-      if (liveMeta) liveMeta.innerHTML = `<i class="dot lit"></i> ${protoAll.length} clients · live 2s`;
+      if (liveMeta) liveMeta.innerHTML = `<i class="dot lit"></i> ${protoAll.length} clients · live`;
 
       const q = (STATE.searchXray || '').toLowerCase();
       const list = sortAccountsOnlineFirst(
@@ -2111,7 +2111,7 @@
           <section class="mod" style="padding:18px 18px 8px">
             <div class="mod-h">
               <h3>${ic('engine')} System Daemons</h3>
-              <span class="sub">${services.filter(s => s.status === 'running').length}/${services.length} running · live 2s</span>
+              <span class="sub">${services.filter(s => s.status === 'running').length}/${services.length} running · live</span>
             </div>
             <div>
               ${services.map(s => `
@@ -3715,7 +3715,7 @@
     mountViewHtml(`
       <div class="toolbar">
         <div class="search">${ic('search')}<input id="auditSearch" placeholder="Filter list by user, action or IP…" value="${esc(STATE.searchAudit)}"/></div>
-        <span class="live" id="auditLiveMeta"><i class="dot lit"></i> 0 records · live 2s</span>
+        <span class="live" id="auditLiveMeta"><i class="dot lit"></i> 0 records · live</span>
       </div>
       <section class="mod" id="auditListHost"></section>`);
 
@@ -3737,7 +3737,7 @@
 
       const meta = $('#auditLiveMeta');
       if (meta) {
-        meta.innerHTML = `<i class="dot lit"></i> ${visCount} / ${list.length} records · live 2s`;
+        meta.innerHTML = `<i class="dot lit"></i> ${visCount} / ${list.length} records · live`;
       }
       if (!list.length) {
         host.innerHTML = `<div class="empty"><p>No matching entries in list.</p></div>`;
