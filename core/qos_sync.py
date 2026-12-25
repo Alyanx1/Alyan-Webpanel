@@ -186,7 +186,7 @@ def _kernel_qos_healthy(iface: str, active_count: int) -> bool:
         text=True,
         timeout=2,
     )
-    return r_ing.returncode == 0 and "connmark" in r_ing.stdout and "mirred" in r_ing.stdout
+    return r_ing.returncode == 0 and "connmark" in r_ing.stdout and "continue" in r_ing.stdout and "mirred" in r_ing.stdout
 
 
 def _teardown_qos(iface: str) -> None:
@@ -226,7 +226,7 @@ def _apply_qos(iface: str, ssh_entries: list[dict], xray_entries: list[dict]) ->
     _run(["tc", "qdisc", "del", "dev", iface, "ingress"])
     _run(["tc", "qdisc", "add", "dev", iface, "handle", "ffff:", "ingress"], check=True)
     _run(
-        ["tc", "filter", "add", "dev", iface, "parent", "ffff:", "prio", "1", "protocol", "all", "matchall", "action", "connmark", "pipe"],
+        ["tc", "filter", "add", "dev", iface, "parent", "ffff:", "prio", "1", "protocol", "all", "matchall", "action", "connmark", "continue"],
         check=True,
     )
     _run(
