@@ -120,6 +120,7 @@ def _smooth_bps(cache: dict[str, float], key: str, delta_b: int, dt_s: float) ->
 
 XRAY_BIN = Path("/usr/local/bin/xray")
 XRAY_ACCESS_LOG = Path("/var/log/xray/access.log")
+MTPROTO_CONF = Path("/etc/alyan/mtproto.json")
 XRAY_LAST_OFFSET = 0
 XRAY_LOG_INODE: int | None = None
 XRAY_LOG_STARTED = False
@@ -943,6 +944,7 @@ def enforce_cycle():
                     send_telegram_alert(bot_cfg, x_reason)
 
             if xray_resync_needed:
+                conn.commit()
                 subprocess.run(["/usr/local/bin/alyan-ctl", "--actor", "cli", "xray-sync"], stderr=subprocess.DEVNULL)
 
         # ─── 3. Scan Telegram MTProto Proxy Sessions & Quotas ────────────────
@@ -962,6 +964,7 @@ def enforce_cycle():
             curr_map, mtp_deltas = _poll_mtproto_metrics() if mtp_enabled else ({}, {})
             mtp_resync_needed = False
             now_wall_m = int(time.time())
+            expected_mtp_ids: set[str] = set()
 
             for mr in mtp_rows:
                 mid = mr["id"]
@@ -1009,8 +1012,20 @@ def enforce_cycle():
                     mtp_live[mid] = {"online": 0, "ips": [], "bps": 0}
                     mtp_resync_needed = True
                     send_telegram_alert(bot_cfg, m_reason)
+                else:
+                    expected_mtp_ids.add(mid)
+
+            if mtp_enabled and not mtp_resync_needed and (CYCLE_TICK == 1 or (CYCLE_TICK % 20 == 0)):
+                try:
+                    conf_u = json.loads(MTPROTO_CONF.read_text(encoding="utf-8")).get("USERS", {}) if MTPROTO_CONF.exists() else {}
+                    conf_ids = {k for k in conf_u.keys() if k != "_idle"}
+                    if conf_ids != expected_mtp_ids:
+                        mtp_resync_needed = True
+                except Exception:
+                    pass
 
             if mtp_resync_needed:
+                conn.commit()
                 subprocess.run(["/usr/local/bin/alyan-ctl", "--actor", "cli", "mtproto-sync"], stderr=subprocess.DEVNULL)
 
         # 4. Scan ZiVPN UDP Accounts (Expiry & Trial Enforcement + Live UDP Peers)
@@ -1053,6 +1068,7 @@ def enforce_cycle():
                     send_telegram_alert(bot_cfg, z_reason)
 
             if ziv_resync_needed:
+                conn.commit()
                 subprocess.run(["/usr/local/bin/alyan-ctl", "--actor", "cli", "zivpn-sync"], stderr=subprocess.DEVNULL)
 
             if ziv_enabled:
