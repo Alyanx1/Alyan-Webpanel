@@ -8,7 +8,6 @@ ConditionPathExists=/etc/zivpn/config.json
 Type=simple
 User=root
 Environment=ZIVPN_LOG_LEVEL=info
-Environment=QUIC_GO_DISABLE_GSO=1
 ExecStart=/usr/local/bin/zivpn server -c /etc/zivpn/config.json
 Restart=always
 RestartSec=3
