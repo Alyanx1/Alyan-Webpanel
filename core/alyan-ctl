@@ -2671,8 +2671,15 @@ def twofa_decide(nonce: str, decision: str) -> dict:
     d = Path("/run/alyan-2fa")
     d.mkdir(parents=True, exist_ok=True)
     os.chmod(d, 0o755)
+    now_s = time.time()
+    for stale in d.glob("*.json"):
+        try:
+            if now_s - stale.stat().st_mtime > 600:
+                stale.unlink(missing_ok=True)
+        except OSError:
+            pass
     f = d / f"{n}.json"
-    f.write_text(json.dumps({"decision": dec, "ts": int(time.time())}), encoding="utf-8")
+    f.write_text(json.dumps({"decision": dec, "ts": int(now_s)}), encoding="utf-8")
     os.chmod(f, 0o644)
     return {"ok": True, "decision": dec}
 

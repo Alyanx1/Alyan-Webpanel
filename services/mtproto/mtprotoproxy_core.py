@@ -559,6 +559,30 @@ class TgConnectionPool:
             return ret
         return await self.open_tg_connection(host, port, init_func)
 
+    def prune_dead(self, active_targets=None):
+        for key in list(self.pools.keys()):
+            tasks = self.pools.get(key)
+            if not tasks:
+                if active_targets is None or (key[0], key[1]) not in active_targets:
+                    self.pools.pop(key, None)
+                continue
+            for task in tasks[:]:
+                if not task.done():
+                    continue
+                if task.exception():
+                    tasks.remove(task)
+                    continue
+                try:
+                    reader, writer, *_ = task.result()
+                    if self.is_conn_dead(reader, writer):
+                        tasks.remove(task)
+                        writer.transport.abort()
+                except Exception:
+                    if task in tasks:
+                        tasks.remove(task)
+            if not tasks and active_targets is not None and (key[0], key[1]) not in active_targets:
+                self.pools.pop(key, None)
+
 
 tg_connection_pool = TgConnectionPool()
 
@@ -1698,6 +1722,7 @@ async def handle_client(reader_clt, writer_clt):
             reader_clt = MTProtoSecureIntermediateFrameStreamReader(reader_clt)
             writer_clt = MTProtoSecureIntermediateFrameStreamWriter(writer_clt)
         else:
+            writer_tg.transport.abort()
             return
 
     tg_to_clt = tg_connect_reader_to_writer(reader_tg, writer_clt, user,
@@ -1741,13 +1766,10 @@ async def handle_client(reader_clt, writer_clt):
             del active_ips[cl_ip]
         if not active_ips:
             user_active_ips.pop(user, None)
-
-    update_user_stats(user, curr_connects=-1)
-
-    task_tg_to_clt.cancel()
-    task_clt_to_tg.cancel()
-
-    writer_tg.transport.abort()
+        update_user_stats(user, curr_connects=-1)
+        task_tg_to_clt.cancel()
+        task_clt_to_tg.cancel()
+        writer_tg.transport.abort()
 
 
 async def handle_client_wrapper(reader, writer):
@@ -2384,6 +2406,25 @@ def create_utilitary_tasks(loop):
 
     clear_resolving_cache_task = asyncio.Task(clear_ip_resolving_cache(), loop=loop)
     tasks.append(clear_resolving_cache_task)
+
+    async def tg_pool_reaper():
+        while True:
+            await asyncio.sleep(45)
+            try:
+                active = set()
+                for pairs in TG_MIDDLE_PROXIES_V4.values():
+                    active.update(pairs)
+                for pairs in TG_MIDDLE_PROXIES_V6.values():
+                    active.update(pairs)
+                for dc_host in TG_DATACENTERS_V4:
+                    active.add((dc_host, TG_DATACENTER_PORT))
+                for dc_host in TG_DATACENTERS_V6:
+                    active.add((dc_host, TG_DATACENTER_PORT))
+                tg_connection_pool.prune_dead(active)
+            except Exception:
+                pass
+
+    tasks.append(asyncio.Task(tg_pool_reaper(), loop=loop))
 
     return tasks
 

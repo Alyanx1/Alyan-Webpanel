@@ -856,8 +856,9 @@ async def render_audit_screen() -> tuple[str, dict]:
     if not items:
         lines.append("<i>No activity recorded yet.</i>")
     for a in items:
+        actor_nm = a.get("user") or a.get("actor") or ""
         lines.append(
-            f"• <code>{html.escape(a.get('time', ''))}</code> <b>{html.escape(a.get('actor', ''))}</b> "
+            f"• <code>{html.escape(a.get('time', ''))}</code> <b>{html.escape(actor_nm)}</b> "
             f"[<code>{html.escape(a.get('action', ''))}</code>] {html.escape(a.get('detail', ''))}"
         )
     kb = {
