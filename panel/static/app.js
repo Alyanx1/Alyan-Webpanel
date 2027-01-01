@@ -1099,6 +1099,23 @@
     wrap.onclick = (e) => { if (e.target === wrap) closeSheet(); };
   }
   function closeSheet() { $('#sheetWrap').hidden = true; $('#sheet').innerHTML = ''; }
+  function patchHtmlKeepScroll(container, nextHtml, renderKey) {
+    if (!container) return false;
+    if (renderKey !== undefined && container._lastHtmlKey === renderKey) return false;
+    if (renderKey !== undefined) container._lastHtmlKey = renderKey;
+    const saved = $$('.tbl-wrap, .chat-list', container).map(el => ({ l: el.scrollLeft, t: el.scrollTop }));
+    const selfL = container.scrollLeft, selfT = container.scrollTop;
+    const sh = $('#sheet');
+    const shT = sh ? sh.scrollTop : 0;
+    container.innerHTML = nextHtml;
+    $$('.tbl-wrap, .chat-list', container).forEach((el, i) => {
+      if (saved[i]) { el.scrollLeft = saved[i].l; el.scrollTop = saved[i].t; }
+    });
+    container.scrollLeft = selfL;
+    container.scrollTop = selfT;
+    if (sh) sh.scrollTop = shT;
+    return true;
+  }
   function bindSteppers(root) {
     $$('.stepper', root).forEach(st => {
       const inp = $('input', st), [dec, inc] = $$('button', st), step = +(inp.dataset.step || 1);
@@ -1627,9 +1644,16 @@
       const liveMeta = $('#sshLiveMeta');
       if (liveMeta) liveMeta.innerHTML = `<i class="dot lit"></i> ${items.length} accounts · live`;
       const openModalBody = $('#sshLiveSheetBody');
-      if (openModalBody) openModalBody.innerHTML = sshSheetHtml(liveIps);
+      if (openModalBody) {
+        const ipKey = liveIps.map(r => `${r.user}|${r.ip}|${r.isp}`).join(';');
+        patchHtmlKeepScroll(openModalBody, sshSheetHtml(liveIps), ipKey);
+      }
       const openUsersModalBody = $('#sshUsersSheetBody');
-      if (openUsersModalBody) openUsersModalBody.innerHTML = sshUsersSheetHtml(getLiveUsersList());
+      if (openUsersModalBody) {
+        const liveUsers = getLiveUsersList();
+        const uKey = liveUsers.map(r => `${r.user}|${r.online}|${r.limit}`).join(';');
+        patchHtmlKeepScroll(openUsersModalBody, sshUsersSheetHtml(liveUsers), uKey);
+      }
 
       const filtered = sortAccountsOnlineFirst(
         items.filter(u => u.username.toLowerCase().includes(STATE.searchSsh.toLowerCase()))
@@ -1907,9 +1931,16 @@
       const liveUsersTxt = $('#btnXrayLiveUsersTxt');
       if (liveUsersTxt) liveUsersTxt.textContent = `Live Users (${getXrayLiveUsersTotal()})`;
       const openModalBody = $('#xrayLiveSheetBody');
-      if (openModalBody) openModalBody.innerHTML = xraySheetHtml(liveIps);
+      if (openModalBody) {
+        const ipKey = liveIps.map(r => `${r.user}|${r.proto}|${r.ip}|${r.isp}`).join(';');
+        patchHtmlKeepScroll(openModalBody, xraySheetHtml(liveIps), ipKey);
+      }
       const openXrayUsersModalBody = $('#xrayUsersSheetBody');
-      if (openXrayUsersModalBody) openXrayUsersModalBody.innerHTML = xrayUsersSheetHtml(getXrayLiveUsersList());
+      if (openXrayUsersModalBody) {
+        const xUsers = getXrayLiveUsersList();
+        const uKey = xUsers.map(r => `${r.user}|${r.proto}|${r.online}|${r.limit}`).join(';');
+        patchHtmlKeepScroll(openXrayUsersModalBody, xrayUsersSheetHtml(xUsers), uKey);
+      }
 
       const curP = (STATE.xrayProto || 'vless').toUpperCase();
       const protoAll = items.filter(u => u.proto === (STATE.xrayProto || 'vless'));
@@ -2136,7 +2167,9 @@
   /* ═════════════════════ 3. ENGINE (Services & Listening Ports · 2s Sync) ═════════════════════ */
   async function renderEngine(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
     let engBusy = false;
-    let lastEngKey = '';
+    let lastSvcKey = '';
+    let lastPortKey = '';
+    let engMounted = false;
     const isViewer = STATE.me && STATE.me.role === 'viewer';
     setBayHead(
       'DAEMONS & PORTS',
@@ -2147,93 +2180,112 @@
        <button class="btn btn-flame sm" id="btnRestartAll">${ic('bolt')}<span>Restart Full Stack</span></button>`
     );
 
+    const bindSvcActions = (svcHost) => {
+      if (isViewer || !svcHost) return;
+      $$('[data-svctog]', svcHost).forEach(b => {
+        b.onclick = async () => {
+          const act = b.dataset.run === '1' ? 'stop' : 'start';
+          await api(`/service/${b.dataset.svctog}/${act}`, { method: 'POST' });
+          toast(`${b.dataset.svctog}: ${act}`);
+          drawEngine(true);
+        };
+      });
+      $$('[data-svcrst]', svcHost).forEach(b => {
+        b.onclick = async () => {
+          await api(`/service/${b.dataset.svcrst}/restart`, { method: 'POST' });
+          toast(`${b.dataset.svcrst}: restarted`);
+          drawEngine(true);
+        };
+      });
+      $$('[data-svclog]', svcHost).forEach(b => {
+        b.onclick = async () => {
+          const r = await api(`/service/${b.dataset.svclog}/logs`);
+          openSheet(`${b.dataset.svclog} · Logs`, 'JOURNAL STREAM', `<pre class="term">${esc(r.logs)}</pre>`);
+        };
+      });
+    };
+
     const drawEngine = async (force = false) => {
       const { services, ports } = await api('/engine', sig ? { signal: sig } : {});
       if (!STATE.isAlive(tok, 'engine')) return;
-      const engKey = services.map(s => `${s.id}:${s.status}:${s.mem}:${s.uptime}`).join('|') + '||' + (ports || []).map(p => `${p.port}:${p.addr}:${p.proc}`).join('|');
-      if (!force && engKey === lastEngKey) return;
-      lastEngKey = engKey;
-      const pubPorts = (ports || []).filter(p => p.scope === 'public');
-      const locPorts = (ports || []).filter(p => p.scope !== 'public');
 
-      mountViewHtml(`
-        <div class="grid ${isViewer ? 'g1' : 'g2'}">
-          <section class="mod" style="padding:18px 18px 8px">
-            <div class="mod-h">
-              <h3>${ic('engine')} System Daemons</h3>
-              <span class="sub">${services.filter(s => s.status === 'running').length}/${services.length} running · live</span>
-            </div>
+      if (!engMounted || !$('#engSvcHost')) {
+        engMounted = true;
+        mountViewHtml(`
+          <div class="grid ${isViewer ? 'g1' : 'g2'}">
+            <section class="mod" style="padding:18px 18px 8px">
+              <div class="mod-h">
+                <h3>${ic('engine')} System Daemons</h3>
+                <span class="sub" id="engSvcMeta">0/0 running · live</span>
+              </div>
+              <div id="engSvcHost"></div>
+            </section>
+            ${isViewer ? '' : `
+            <section class="mod">
+              <div class="mod-h">
+                <h3>${ic('globe')} Live Listening TCP Ports</h3>
+                <span class="sub" id="engPortMeta">0 bound sockets</span>
+              </div>
+              <div class="port-groups" id="engPortHost"></div>
+            </section>`}
+          </div>`);
+      }
+
+      const svcMeta = $('#engSvcMeta');
+      if (svcMeta) svcMeta.textContent = `${services.filter(s => s.status === 'running').length}/${services.length} running · live`;
+      const svcKey = services.map(s => `${s.id}:${s.status}:${s.mem}:${s.uptime}`).join('|');
+      if (force || svcKey !== lastSvcKey) {
+        lastSvcKey = svcKey;
+        const svcHost = $('#engSvcHost');
+        const svcHtml = services.map(s => `
+          <div class="svc ${s.status === 'running' ? 'on' : ''}">
+            <div class="svc-ic">${ic(s.id.includes('xray') ? 'bolt' : s.id.includes('bot') ? 'send' : s.id.includes('mtproto') ? 'shield' : s.id.includes('zivpn') ? 'zivpn' : 'engine')}</div>
             <div>
-              ${services.map(s => `
-                <div class="svc ${s.status === 'running' ? 'on' : ''}">
-                  <div class="svc-ic">${ic(s.id.includes('xray') ? 'bolt' : s.id.includes('bot') ? 'send' : s.id.includes('mtproto') ? 'shield' : s.id.includes('zivpn') ? 'zivpn' : 'engine')}</div>
-                  <div>
-                    <div class="svc-n">${esc(s.name)} <span class="pill ${s.status === 'running' ? 'lit' : 'fire'}">${esc(s.status)}</span></div>
-                    <div class="svc-m"><span>${esc(s.desc)}</span><span>mem ${esc(s.mem)}</span><span>up ${esc(s.uptime)}</span></div>
-                  </div>
-                  ${isViewer ? '' : `
-                  <div class="svc-a">
-                    <button class="switch ${s.status === 'running' ? 'on' : ''}" title="${s.status === 'running' ? 'Stop' : 'Start'}" data-svctog="${esc(s.id)}" data-run="${s.status === 'running' ? '1' : '0'}"></button>
-                    <button class="icon-btn sm" title="Restart" data-svcrst="${esc(s.id)}">${ic('refresh')}</button>
-                    <button class="icon-btn sm" title="Logs" data-svclog="${esc(s.id)}">${ic('terminal')}</button>
-                  </div>`}
-                </div>`).join('')}
+              <div class="svc-n">${esc(s.name)} <span class="pill ${s.status === 'running' ? 'lit' : 'fire'}">${esc(s.status)}</span></div>
+              <div class="svc-m"><span>${esc(s.desc)}</span><span>mem ${esc(s.mem)}</span><span>up ${esc(s.uptime)}</span></div>
             </div>
-          </section>
-
-          ${isViewer ? '' : `
-          <section class="mod">
-            <div class="mod-h">
-              <h3>${ic('globe')} Live Listening TCP Ports</h3>
-              <span class="sub">${ports.length} bound sockets</span>
-            </div>
-            <div class="port-groups">
-              <div class="pg">
-                <h4>Public Internet · 0.0.0.0</h4>
-                <div class="port-chips">
-                  ${pubPorts.map(p => `<div class="pc pub"><b>:${p.port}</b><span>${esc(p.note)}</span><em>${esc(p.proc)}</em></div>`).join('')}
-                </div>
-              </div>
-              <div class="pg">
-                <h4>Internal Loopback · 127.0.0.1</h4>
-                <div class="port-chips">
-                  ${locPorts.map(p => `<div class="pc"><b>:${p.port}</b><span>${esc(p.note)}</span><em>${esc(p.proc)}</em></div>`).join('')}
-                </div>
-              </div>
-              <div class="tbl-wrap">
-                <table>
-                  <thead><tr><th>Port</th><th>Bind</th><th>Daemon</th><th>Role</th></tr></thead>
-                  <tbody>
-                    ${ports.map(p => `<tr><td><b>${p.port}</b></td><td>${esc(p.addr)}</td><td>${esc(p.proc)}</td><td>${esc(p.note)}</td></tr>`).join('')}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </section>`}
-        </div>`);
+            ${isViewer ? '' : `
+            <div class="svc-a">
+              <button class="switch ${s.status === 'running' ? 'on' : ''}" title="${s.status === 'running' ? 'Stop' : 'Start'}" data-svctog="${esc(s.id)}" data-run="${s.status === 'running' ? '1' : '0'}"></button>
+              <button class="icon-btn sm" title="Restart" data-svcrst="${esc(s.id)}">${ic('refresh')}</button>
+              <button class="icon-btn sm" title="Logs" data-svclog="${esc(s.id)}">${ic('terminal')}</button>
+            </div>`}
+          </div>`).join('');
+        patchHtmlKeepScroll(svcHost, svcHtml, force ? `f:${Date.now()}` : svcKey);
+        bindSvcActions(svcHost);
+      }
 
       if (!isViewer) {
-        $$('[data-svctog]', $('#view')).forEach(b => {
-          b.onclick = async () => {
-            const act = b.dataset.run === '1' ? 'stop' : 'start';
-            await api(`/service/${b.dataset.svctog}/${act}`, { method: 'POST' });
-            toast(`${b.dataset.svctog}: ${act}`);
-            drawEngine();
-          };
-        });
-        $$('[data-svcrst]', $('#view')).forEach(b => {
-          b.onclick = async () => {
-            await api(`/service/${b.dataset.svcrst}/restart`, { method: 'POST' });
-            toast(`${b.dataset.svcrst}: restarted`);
-            drawEngine();
-          };
-        });
-        $$('[data-svclog]', $('#view')).forEach(b => {
-          b.onclick = async () => {
-            const r = await api(`/service/${b.dataset.svclog}/logs`);
-            openSheet(`${b.dataset.svclog} · Logs`, 'JOURNAL STREAM', `<pre class="term">${esc(r.logs)}</pre>`);
-          };
-        });
+        const portMeta = $('#engPortMeta');
+        if (portMeta) portMeta.textContent = `${(ports || []).length} bound sockets`;
+        const portKey = (ports || []).map(p => `${p.port}:${p.addr}:${p.proc}`).join('|');
+        if (force || portKey !== lastPortKey) {
+          lastPortKey = portKey;
+          const pubPorts = (ports || []).filter(p => p.scope === 'public');
+          const locPorts = (ports || []).filter(p => p.scope !== 'public');
+          const portHtml = `
+            <div class="pg">
+              <h4>Public Internet · 0.0.0.0</h4>
+              <div class="port-chips">
+                ${pubPorts.map(p => `<div class="pc pub"><b>:${p.port}</b><span>${esc(p.note)}</span><em>${esc(p.proc)}</em></div>`).join('')}
+              </div>
+            </div>
+            <div class="pg">
+              <h4>Internal Loopback · 127.0.0.1</h4>
+              <div class="port-chips">
+                ${locPorts.map(p => `<div class="pc"><b>:${p.port}</b><span>${esc(p.note)}</span><em>${esc(p.proc)}</em></div>`).join('')}
+              </div>
+            </div>
+            <div class="tbl-wrap">
+              <table>
+                <thead><tr><th>Port</th><th>Bind</th><th>Daemon</th><th>Role</th></tr></thead>
+                <tbody>
+                  ${ports.map(p => `<tr><td><b>${p.port}</b></td><td>${esc(p.addr)}</td><td>${esc(p.proc)}</td><td>${esc(p.note)}</td></tr>`).join('')}
+                </tbody>
+              </table>
+            </div>`;
+          patchHtmlKeepScroll($('#engPortHost'), portHtml, force ? `f:${Date.now()}` : portKey);
+        }
       }
     };
 
@@ -3951,6 +4003,7 @@
         box.innerHTML = `<div class="empty" style="padding:26px 12px"><p style="margin:0;font-size:12.5px">No messages yet.</p></div>`;
         return;
       }
+      const scTop = box.scrollTop;
       box.innerHTML = filtered.map(t => {
         const isXray = (t.kind || '').toUpperCase() !== 'SSH';
         return `
@@ -3966,6 +4019,7 @@
             ${t.unread > 0 ? `<span class="chat-unr">${t.unread}</span>` : ''}
           </button>`;
       }).join('');
+      box.scrollTop = scTop;
 
       $$('[data-tid]', box).forEach(btn => {
         btn.onclick = () => {
@@ -4031,7 +4085,7 @@
           th.unread = 0;
           setChatUnreadBadge(threads.reduce((acc, x) => acc + (x.unread || 0), 0));
         }
-        paintList(true);
+        paintList(false);
         paintThread();
         if (focusInput && $('#chatReplyIn')) setTimeout(() => $('#chatReplyIn').focus(), 20);
       } catch {}
@@ -4059,7 +4113,7 @@
           if (STATE.isAlive(tok, 'chat')) {
             threads = listRes.threads || [];
             setChatUnreadBadge(listRes.total_unread || 0);
-            paintList(true);
+            paintList(false);
           }
         } catch (err) {
           toast(err.message || 'Failed to send reply', 'err');
@@ -4095,7 +4149,7 @@
             setChatUnreadBadge(threads.reduce((acc, x) => acc + (x.unread || 0), 0));
             lastListSig = '';
             lastMsgsSig = '';
-            paintList(true);
+            paintList(false);
             await loadThread(activeTid, false);
             toast('Chat cleared');
           } catch (err) {
