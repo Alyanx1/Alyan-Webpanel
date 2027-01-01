@@ -1204,9 +1204,11 @@ def enforce_cycle():
                     ziv_resync_needed = True
                     send_telegram_alert(bot_cfg, z_reason)
                 else:
-                    ziv_online_cnt += z_online
+                    # ZiVPN Android opens ~4 parallel QUIC tunnels per device; report unique device count
+                    z_users_live = len(z_ips) if z_ips else (1 if z_online > 0 else 0)
+                    ziv_online_cnt += z_users_live
                     ziv_live[zid] = {
-                        "online": z_online,
+                        "online": z_users_live,
                         "ips": z_ips,
                         "bps": z_bps,
                         "last_online": new_lo,

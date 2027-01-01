@@ -53,6 +53,8 @@ ZIVPN_AUTH_CACHE = Path("/run/alyan-zivpn-auth.json")
 ZIVPN_TS_PORT = 5668
 ZIVPN_AUTH_PORT = 5669
 ZIVPN_CHAIN = "ALYAN_ZIVPN"
+# ZiVPN Android app hardcodes this wire Salamander key regardless of display label ("zivpn")
+ZIVPN_WIRE_OBFS = "hu``hqb`c"
 BANNER_FILE = ETC_DIR / "banner.txt"
 CREDS_FILE = ETC_DIR / "credentials.txt"
 
@@ -762,6 +764,7 @@ def sync_zivpn_config(conn: sqlite3.Connection, apply_service: bool = True, forc
     sec = _ensure_zivpn_api_secret()
     sync_zivpn_auth_state(conn, secret=sec)
 
+    wire_obfs = ZIVPN_WIRE_OBFS if (not cfg["obfs"] or cfg["obfs"].strip().lower() == "zivpn") else cfg["obfs"]
     conf_obj = {
         "listen": f":{int(cfg['port'])}",
         "tls": {
@@ -772,7 +775,7 @@ def sync_zivpn_config(conn: sqlite3.Connection, apply_service: bool = True, forc
         "obfs": {
             "type": "salamander",
             "salamander": {
-                "password": cfg["obfs"],
+                "password": wire_obfs,
             },
         },
         "auth": {
