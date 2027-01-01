@@ -18,7 +18,11 @@ esac
 
 OUT_DIR="${1:-${ROOT_DIR}/dist}"
 WORK_DIR="$(mktemp -d /tmp/alyan-build.XXXXXX)"
-trap 'rm -rf "$WORK_DIR"' EXIT
+cleanup_work_dir() {
+  chmod -R u+w "$WORK_DIR" 2>/dev/null || true
+  rm -rf "$WORK_DIR"
+}
+trap cleanup_work_dir EXIT
 
 mkdir -p "$OUT_DIR" "${WORK_DIR}/src" "${WORK_DIR}/pkg/runtime" "${WORK_DIR}/pkg/core" "${WORK_DIR}/pkg/bin" "${WORK_DIR}/pkg/panel/static" "${WORK_DIR}/pkg/bot" "${WORK_DIR}/pkg/cli" "${WORK_DIR}/pkg/services/systemd" "${WORK_DIR}/pkg/templates"
 
@@ -132,7 +136,7 @@ if [[ ! -f "${ZIV_SRC}" ]]; then
     VERIFY_ARG="--verify"
   fi
   ZIV_SRC="${WORK_DIR}/zivpn-out/zivpn-linux-${ARCH_TAG}"
-  GOPATH="${WORK_DIR}/gopath" GOCACHE="${WORK_DIR}/gocache" \
+  GOPATH="${WORK_DIR}/gopath" GOCACHE="${WORK_DIR}/gocache" GOFLAGS="-modcacherw" \
     bash "${ROOT_DIR}/scripts/build_zivpn.sh" "${ARCH_TAG}" "${ZIV_SRC}" ${VERIFY_ARG}
 fi
 cp -f "${ZIV_SRC}" "${WORK_DIR}/pkg/bin/zivpn"
