@@ -1116,6 +1116,28 @@
     if (sh) sh.scrollTop = shT;
     return true;
   }
+
+  function liveIpGroupsKey(groups) {
+    return groups.map(g => `${g.user}|${g.proto || ''}|${g.items.map(r => `${r.ip}:${r.geo && r.geo.cc || ''}:${r.geo && r.geo.country || ''}`).join(',')}`).join(';');
+  }
+
+  function connectedIpsSheetHtml(groups, emptyMsg) {
+    if (!groups.length) return `<div class="empty"><p>${esc(emptyMsg)}</p></div>`;
+    return `<div class="ip-geo-groups">${groups.map(g => `
+      <div class="ip-geo-group">
+        <div class="ip-geo-head">
+          <div class="ip-geo-user">
+            <b>${esc(g.user)}</b>${g.proto ? `<span class="ip-geo-proto">${esc(g.proto)}</span>` : ''}
+          </div>
+          <span class="ip-geo-cnt">${g.items.length} ${g.items.length === 1 ? 'IP' : 'IPs'}</span>
+        </div>
+        <div class="ip-geo-list">${g.items.map(r => {
+          const flag = (r.geo && r.geo.flag) ? r.geo.flag : '🌐';
+          const country = (r.geo && r.geo.country) ? r.geo.country : (r.isp || 'Resolving…');
+          return `<span class="ip-geo-pill"><span class="ip-flag">${esc(flag)}</span><span class="ip-addr">${esc(r.ip)}</span><span class="ip-sep">&middot;</span><span class="ip-country">${esc(country)}</span></span>`;
+        }).join('')}</div>
+      </div>`).join('')}</div>`;
+  }
   function bindSteppers(root) {
     $$('.stepper', root).forEach(st => {
       const inp = $('input', st), [dec, inc] = $$('button', st), step = +(inp.dataset.step || 1);
@@ -1586,16 +1608,24 @@
     let sshBusy = false;
     const isViewer = STATE.me && STATE.me.role === 'viewer';
 
-    const sshSheetHtml = (liveIps) => liveIps.length
-      ? `<div class="tbl-wrap"><table><thead><tr><th>User</th><th>Client IP</th><th>Network / ISP</th></tr></thead><tbody>${liveIps.map(r => `<tr><td><b>${esc(r.user)}</b></td><td class="mono">${esc(r.ip)}</td><td><span class="pill">${esc(r.isp || 'Checking…')}</span></td></tr>`).join('')}</tbody></table></div>`
-      : `<div class="empty"><p>No active SSH-WS, SSL or Dropbear sessions right now.</p></div>`;
+    const sshSheetHtml = (groups) => connectedIpsSheetHtml(groups, 'No active SSH-WS, SSL or Dropbear sessions right now.');
 
     const initData = await api('/ssh', sig ? { signal: sig } : {});
     if (!STATE.isAlive(tok, 'tunnels')) return;
     items = initData.items || [];
     STATE.cfg = initData.cfg; syncHud();
 
-    const getLiveIps = () => items.flatMap(u => (u.status === 'disabled' ? [] : (u.ips || [])).map(ip => ({ user: u.username, ip, isp: (u.ip_isps && u.ip_isps[ip]) || '' })));
+    const getLiveIpGroups = () => items
+      .filter(u => u.status !== 'disabled' && u.ips && u.ips.length > 0)
+      .map(u => ({
+        user: u.username,
+        items: u.ips.map(ip => ({
+          ip,
+          geo: (u.ip_geo && u.ip_geo[ip]) || null,
+          isp: (u.ip_isps && u.ip_isps[ip]) || '',
+        })),
+      }));
+    const countLiveIps = (groups) => groups.reduce((acc, g) => acc + g.items.length, 0);
     const getLiveUsersTotal = () => items.reduce((acc, u) => acc + (u.status === 'disabled' ? 0 : (u.online || (u.ips || []).length || 0)), 0);
     const getLiveUsersList = () => items
       .filter(u => u.status !== 'disabled' && (u.online > 0 || (u.ips && u.ips.length > 0)))
@@ -1614,7 +1644,7 @@
       'SSH Accounts',
       `Direct (22, 109, 143) · SSL (443) · WebSocket (80/443 → ${STATE.cfg.ws_path || '/alyan'})`,
       isViewer ? '' : `
-       <button class="btn sm" id="btnLiveIps">${ic('wifi')}<span id="btnLiveIpsTxt">Connected IPs (${getLiveIps().length})</span></button>
+       <button class="btn sm" id="btnLiveIps">${ic('wifi')}<span id="btnLiveIpsTxt">Connected IPs (${countLiveIps(getLiveIpGroups())})</span></button>
        <button class="btn sm" id="btnLiveUsers">${ic('user')}<span id="btnLiveUsersTxt">Live Users (${getLiveUsersTotal()})</span></button>
        <button class="btn sm" id="btnSshTrial">${ic('bolt')}<span>Quick Trial</span></button>
        <button class="btn btn-flame sm" id="btnAddSsh">${ic('plus')}<span>Create SSH Account</span></button>`
@@ -1622,7 +1652,7 @@
     if (!isViewer) {
       const btnAdd = $('#btnAddSsh'); if (btnAdd) btnAdd.onclick = () => openSshForm();
       const btnTr = $('#btnSshTrial'); if (btnTr) btnTr.onclick = () => openTrialForm('ssh', 'ssh', renderTunnels);
-      const btnLive = $('#btnLiveIps'); if (btnLive) btnLive.onclick = () => openSheet('Live Connected SSH IPs', 'REAL-IP CORRELATOR · LIVE', `<div id="sshLiveSheetBody">${sshSheetHtml(getLiveIps())}</div>`);
+      const btnLive = $('#btnLiveIps'); if (btnLive) btnLive.onclick = () => openSheet('Live Connected SSH IPs', 'REAL-IP GEO CORRELATOR · LIVE', `<div id="sshLiveSheetBody">${sshSheetHtml(getLiveIpGroups())}</div>`);
       const btnUsers = $('#btnLiveUsers'); if (btnUsers) btnUsers.onclick = () => openSheet('Live Connected SSH Users', 'REAL-TIME ACTIVE SESSIONS · LIVE', `<div id="sshUsersSheetBody">${sshUsersSheetHtml(getLiveUsersList())}</div>`);
     }
 
@@ -1636,17 +1666,16 @@
     const paintCards = () => {
       const host = $('#sshCardsHost');
       if (!host || $('.acc.is-disintegrating', host)) return;
-      const liveIps = getLiveIps();
+      const liveGroups = getLiveIpGroups();
       const liveBtnTxt = $('#btnLiveIpsTxt');
-      if (liveBtnTxt) liveBtnTxt.textContent = `Connected IPs (${liveIps.length})`;
+      if (liveBtnTxt) liveBtnTxt.textContent = `Connected IPs (${countLiveIps(liveGroups)})`;
       const liveUsersTxt = $('#btnLiveUsersTxt');
       if (liveUsersTxt) liveUsersTxt.textContent = `Live Users (${getLiveUsersTotal()})`;
       const liveMeta = $('#sshLiveMeta');
       if (liveMeta) liveMeta.innerHTML = `<i class="dot lit"></i> ${items.length} accounts · live`;
       const openModalBody = $('#sshLiveSheetBody');
       if (openModalBody) {
-        const ipKey = liveIps.map(r => `${r.user}|${r.ip}|${r.isp}`).join(';');
-        patchHtmlKeepScroll(openModalBody, sshSheetHtml(liveIps), ipKey);
+        patchHtmlKeepScroll(openModalBody, sshSheetHtml(liveGroups), liveIpGroupsKey(liveGroups));
       }
       const openUsersModalBody = $('#sshUsersSheetBody');
       if (openUsersModalBody) {
@@ -1856,9 +1885,7 @@
     }
     const isViewer = STATE.me && STATE.me.role === 'viewer';
 
-    const xraySheetHtml = (liveIps) => liveIps.length
-      ? `<div class="tbl-wrap"><table><thead><tr><th>Client</th><th>Protocol</th><th>Client IP</th><th>Network / ISP</th></tr></thead><tbody>${liveIps.map(r => `<tr><td><b>${esc(r.user)}</b></td><td>${esc(r.proto)}</td><td class="mono">${esc(r.ip)}</td><td><span class="pill">${esc(r.isp || 'Checking…')}</span></td></tr>`).join('')}</tbody></table></div>`
-      : `<div class="empty"><p>No active VLESS, VMess or Trojan sessions right now.</p></div>`;
+    const xraySheetHtml = (groups) => connectedIpsSheetHtml(groups, 'No active VLESS, VMess or Trojan sessions right now.');
 
     const initData = await api('/xray', sig ? { signal: sig } : {});
     if (!STATE.isAlive(tok, 'xray')) return;
@@ -1868,9 +1895,18 @@
       syncHud();
     }
 
-    const getLiveIps = () => items
-      .filter(u => u.status !== 'disabled' && u.proto === (STATE.xrayProto || 'vless'))
-      .flatMap((u) => (u.ips || []).map((ip, idx) => ({ user: `${u.username} (S${idx + 1})`, proto: (u.proto || 'vless').toUpperCase(), ip, isp: (u.ip_isps && u.ip_isps[ip]) || '' })));
+    const getLiveIpGroups = () => items
+      .filter(u => u.status !== 'disabled' && u.proto === (STATE.xrayProto || 'vless') && u.ips && u.ips.length > 0)
+      .map(u => ({
+        user: u.username,
+        proto: (u.proto || 'vless').toUpperCase(),
+        items: u.ips.map(ip => ({
+          ip,
+          geo: (u.ip_geo && u.ip_geo[ip]) || null,
+          isp: (u.ip_isps && u.ip_isps[ip]) || '',
+        })),
+      }));
+    const countLiveIps = (groups) => groups.reduce((acc, g) => acc + g.items.length, 0);
 
     const getXrayLiveUsersTotal = () => items
       .filter(u => u.proto === (STATE.xrayProto || 'vless'))
@@ -1895,7 +1931,7 @@
         'Xray Accounts',
         'Zero-downtime VLESS · VMess · Trojan over WS, gRPC & XHTTP on 80 / 443',
         isViewer ? '' : `
-         <button class="btn sm" id="btnXrayLiveIps">${ic('wifi')}<span id="btnXrayLiveIpsTxt">Connected IPs (${getLiveIps().length})</span></button>
+         <button class="btn sm" id="btnXrayLiveIps">${ic('wifi')}<span id="btnXrayLiveIpsTxt">Connected IPs (${countLiveIps(getLiveIpGroups())})</span></button>
          <button class="btn sm" id="btnXrayLiveUsers">${ic('user')}<span id="btnXrayLiveUsersTxt">Live Users (${getXrayLiveUsersTotal()})</span></button>
          <button class="btn sm" id="btnXrayTrial">${ic('bolt')}<span>Quick Trial</span></button>
          <button class="btn btn-flame sm" id="btnAddXray">${ic('plus')}<span>Create ${curP}</span></button>`
@@ -1903,7 +1939,7 @@
       if (!isViewer) {
         const btnAdd = $('#btnAddXray'); if (btnAdd) btnAdd.onclick = () => openXrayForm(STATE.xrayProto || 'vless');
         const btnTr = $('#btnXrayTrial'); if (btnTr) btnTr.onclick = () => openTrialForm('xray', STATE.xrayProto || 'vless', renderXray);
-        const btnLive = $('#btnXrayLiveIps'); if (btnLive) btnLive.onclick = () => openSheet('Live Connected Xray IPs', 'REAL-IP CORRELATOR · LIVE', `<div id="xrayLiveSheetBody">${xraySheetHtml(getLiveIps())}</div>`);
+        const btnLive = $('#btnXrayLiveIps'); if (btnLive) btnLive.onclick = () => openSheet('Live Connected Xray IPs', 'REAL-IP GEO CORRELATOR · LIVE', `<div id="xrayLiveSheetBody">${xraySheetHtml(getLiveIpGroups())}</div>`);
         const btnXUsers = $('#btnXrayLiveUsers'); if (btnXUsers) btnXUsers.onclick = () => openSheet(`Live Connected ${curP} Users`, 'REAL-TIME ACTIVE SESSIONS · LIVE', `<div id="xrayUsersSheetBody">${xrayUsersSheetHtml(getXrayLiveUsersList())}</div>`);
       }
     };
@@ -1925,15 +1961,14 @@
     const paintXrayCards = () => {
       const host = $('#xrayCardsHost');
       if (!host || $('.acc.is-disintegrating', host)) return;
-      const liveIps = getLiveIps();
+      const liveGroups = getLiveIpGroups();
       const liveBtnTxt = $('#btnXrayLiveIpsTxt');
-      if (liveBtnTxt) liveBtnTxt.textContent = `Connected IPs (${liveIps.length})`;
+      if (liveBtnTxt) liveBtnTxt.textContent = `Connected IPs (${countLiveIps(liveGroups)})`;
       const liveUsersTxt = $('#btnXrayLiveUsersTxt');
       if (liveUsersTxt) liveUsersTxt.textContent = `Live Users (${getXrayLiveUsersTotal()})`;
       const openModalBody = $('#xrayLiveSheetBody');
       if (openModalBody) {
-        const ipKey = liveIps.map(r => `${r.user}|${r.proto}|${r.ip}|${r.isp}`).join(';');
-        patchHtmlKeepScroll(openModalBody, xraySheetHtml(liveIps), ipKey);
+        patchHtmlKeepScroll(openModalBody, xraySheetHtml(liveGroups), liveIpGroupsKey(liveGroups));
       }
       const openXrayUsersModalBody = $('#xrayUsersSheetBody');
       if (openXrayUsersModalBody) {

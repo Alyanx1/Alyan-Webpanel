@@ -6,6 +6,7 @@ Executes privileged OS/tunneling mutations exclusively via `sudo -n /usr/local/b
 """
 import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hmac
 import ipaddress
 import json
@@ -53,6 +54,11 @@ THREAD_ID_RE = re.compile(
 ISP_CACHE: dict[str, str] = {}
 ISP_INFLIGHT: set[str] = set()
 ISP_MAX_CACHE = 4096
+GEO_CACHE_FILE = Path("/run/alyan-geo-cache.json")
+GEO_CACHE: dict[str, dict[str, str]] = {}
+GEO_CACHE_LOADED = False
+GEO_FAIL_AT: dict[str, float] = {}
+GEO_INFLIGHT_BATCH = False
 PENDING_2FA: dict[str, dict[str, Any]] = {}
 TWOFA_DIR = Path("/run/alyan-2fa")
 
@@ -494,6 +500,13 @@ def read_live_snap() -> dict[str, Any]:
     return {}
 
 
+def country_flag(cc: str) -> str:
+    code = (cc or "").strip().upper()
+    if len(code) == 2 and "A" <= code[0] <= "Z" and "A" <= code[1] <= "Z":
+        return chr(0x1F1E6 + ord(code[0]) - 65) + chr(0x1F1E6 + ord(code[1]) - 65)
+    return "🌐"
+
+
 def _normalize_isp(raw_isp: str, raw_org: str) -> str:
     txt = f"{raw_isp} {raw_org}".lower()
     for keys, label in (
@@ -513,33 +526,172 @@ def _normalize_isp(raw_isp: str, raw_org: str) -> str:
     return clean[:24] if len(clean) > 24 else clean
 
 
-def _fetch_isp_sync(ip: str) -> str:
+def _make_geo_entry(cc: str, country: str, raw_isp: str = "", raw_org: str = "") -> dict[str, str]:
+    c_code = (cc or "").strip().upper()
+    c_name = (country or "Unknown").strip() or "Unknown"
+    isp = _normalize_isp(raw_isp, raw_org) if (raw_isp or raw_org) else c_name
+    return {"cc": c_code, "flag": country_flag(c_code), "country": c_name, "isp": isp}
+
+
+def _load_geo_cache_once():
+    global GEO_CACHE_LOADED
+    if GEO_CACHE_LOADED:
+        return
+    GEO_CACHE_LOADED = True
+    try:
+        if GEO_CACHE_FILE.exists():
+            raw = json.loads(GEO_CACHE_FILE.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(raw, dict):
+                for ip, val in raw.items():
+                    if isinstance(val, dict) and val.get("country"):
+                        entry = {
+                            "cc": str(val.get("cc") or ""),
+                            "flag": str(val.get("flag") or country_flag(str(val.get("cc") or ""))),
+                            "country": str(val.get("country") or "Unknown"),
+                            "isp": str(val.get("isp") or val.get("country") or "Unknown"),
+                        }
+                        GEO_CACHE[ip] = entry
+                        ISP_CACHE[ip] = f"{entry['flag']} {entry['country']}"
+    except Exception:
+        pass
+
+
+def _save_geo_cache():
+    try:
+        tmp = GEO_CACHE_FILE.with_suffix(".tmp")
+        valid = {k: v for k, v in GEO_CACHE.items() if v.get("country") not in ("", "Unknown")}
+        if len(valid) > ISP_MAX_CACHE:
+            valid = dict(list(valid.items())[-ISP_MAX_CACHE:])
+        tmp.write_text(json.dumps(valid, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        tmp.replace(GEO_CACHE_FILE)
+    except Exception:
+        pass
+
+
+def _fetch_ipwhois_single(ip: str) -> dict[str, str] | None:
     try:
         req = urllib.request.Request(
-            f"http://ip-api.com/json/{ip}?fields=status,isp,org",
+            f"http://ipwho.is/{ip}?fields=success,country,country_code,connection",
             headers={"User-Agent": "AlyanPanel/1.0"},
         )
         with urllib.request.urlopen(req, timeout=2.5) as resp:
             data = json.loads(resp.read().decode("utf-8", "ignore"))
-        if data.get("status") == "success":
-            return _normalize_isp(str(data.get("isp") or ""), str(data.get("org") or ""))
+        if data.get("success") and data.get("country"):
+            conn = data.get("connection") or {}
+            return _make_geo_entry(
+                str(data.get("country_code") or ""),
+                str(data.get("country") or ""),
+                str(conn.get("isp") or ""),
+                str(conn.get("org") or ""),
+            )
     except Exception:
         pass
+    return None
+
+
+def _fetch_geo_batch_sync(ips: list[str]) -> dict[str, dict[str, str]]:
+    out: dict[str, dict[str, str]] = {}
+    global_ips: list[str] = []
+    for raw_ip in ips:
+        ip = str(raw_ip or "").strip()
+        if not ip:
+            continue
+        try:
+            if not ipaddress.ip_address(ip).is_global:
+                out[ip] = {"cc": "", "flag": "🏠", "country": "Local Network", "isp": "Local"}
+                continue
+        except ValueError:
+            continue
+        if ip not in global_ips:
+            global_ips.append(ip)
+
+    missing_for_fallback: list[str] = []
+    for idx in range(0, len(global_ips), 100):
+        chunk = global_ips[idx : idx + 100]
+        matched: set[str] = set()
+        try:
+            payload = json.dumps(chunk).encode("utf-8")
+            req = urllib.request.Request(
+                "http://ip-api.com/batch?fields=status,query,country,countryCode,isp,org",
+                data=payload,
+                headers={"User-Agent": "AlyanPanel/1.0", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.8) as resp:
+                rows = json.loads(resp.read().decode("utf-8", "ignore"))
+            if isinstance(rows, list):
+                for row in rows:
+                    if not isinstance(row, dict) or row.get("status") != "success":
+                        continue
+                    qip = str(row.get("query") or "").strip()
+                    if not qip:
+                        continue
+                    out[qip] = _make_geo_entry(
+                        str(row.get("countryCode") or ""),
+                        str(row.get("country") or ""),
+                        str(row.get("isp") or ""),
+                        str(row.get("org") or ""),
+                    )
+                    matched.add(qip)
+        except Exception:
+            pass
+        for qip in chunk:
+            if qip not in matched:
+                missing_for_fallback.append(qip)
+
+    if missing_for_fallback:
+        with ThreadPoolExecutor(max_workers=min(6, len(missing_for_fallback))) as pool:
+            for qip, res in zip(missing_for_fallback, pool.map(_fetch_ipwhois_single, missing_for_fallback)):
+                if res:
+                    out[qip] = res
+    return out
+
+
+def _apply_geo_results(results: dict[str, dict[str, str]], requested: list[str]):
+    now = time.time()
+    if len(GEO_CACHE) >= ISP_MAX_CACHE:
+        GEO_CACHE.clear()
+        ISP_CACHE.clear()
+    changed = False
+    for ip, entry in results.items():
+        GEO_CACHE[ip] = entry
+        ISP_CACHE[ip] = f"{entry['flag']} {entry['country']}"
+        GEO_FAIL_AT.pop(ip, None)
+        changed = True
+    for ip in requested:
+        if ip not in results:
+            GEO_FAIL_AT[ip] = now
+    if changed:
+        _save_geo_cache()
+
+
+def _fetch_isp_sync(ip: str) -> str:
+    res = _fetch_geo_batch_sync([ip])
+    if ip in res:
+        _apply_geo_results(res, [ip])
+        e = res[ip]
+        return f"{e['flag']} {e['country']}"
     return "Unknown"
 
 
-async def resolve_ip_isp(ip: str):
+async def resolve_geo_batch(ips: list[str]):
+    global GEO_INFLIGHT_BATCH
+    GEO_INFLIGHT_BATCH = True
     try:
-        label = await asyncio.to_thread(_fetch_isp_sync, ip)
-        if len(ISP_CACHE) >= ISP_MAX_CACHE:
-            ISP_CACHE.clear()
-        ISP_CACHE[ip] = label
+        res = await asyncio.to_thread(_fetch_geo_batch_sync, ips)
+        _apply_geo_results(res, ips)
     finally:
-        ISP_INFLIGHT.discard(ip)
+        GEO_INFLIGHT_BATCH = False
+        for ip in ips:
+            ISP_INFLIGHT.discard(ip)
 
 
 def schedule_isp_lookup(ip: str):
-    if ip in ISP_CACHE or ip in ISP_INFLIGHT or len(ISP_INFLIGHT) >= 8:
+    _load_geo_cache_once()
+    if ip in GEO_CACHE or ip in ISP_INFLIGHT or len(ISP_INFLIGHT) >= 32:
+        return
+    if time.time() - GEO_FAIL_AT.get(ip, 0.0) < 30.0:
         return
     try:
         if not ipaddress.ip_address(ip).is_global:
@@ -549,13 +701,47 @@ def schedule_isp_lookup(ip: str):
     try:
         loop = asyncio.get_running_loop()
         ISP_INFLIGHT.add(ip)
-        loop.create_task(resolve_ip_isp(ip))
+        loop.create_task(resolve_geo_batch([ip]))
     except RuntimeError:
+        pass
+
+
+async def ensure_geo_for_snap(data: dict[str, Any], snap_key: str, id_field: str, is_viewer: bool):
+    _load_geo_cache_once()
+    if is_viewer:
+        return
+    snap = read_live_snap()
+    live_map = snap.get(snap_key)
+    if not isinstance(live_map, dict):
+        return
+    now = time.time()
+    missing: list[str] = []
+    seen: set[str] = set()
+    for row in data.get("items", []):
+        if row.get("status") == "disabled":
+            continue
+        live = live_map.get(row.get(id_field, ""), {})
+        for ip in live.get("ips", []) or []:
+            if ip in seen or ip in GEO_CACHE or ip in ISP_INFLIGHT:
+                continue
+            if now - GEO_FAIL_AT.get(ip, 0.0) < 30.0:
+                continue
+            seen.add(ip)
+            missing.append(ip)
+    if not missing:
+        return
+    for ip in missing:
+        ISP_INFLIGHT.add(ip)
+    try:
+        task = asyncio.get_running_loop().create_task(resolve_geo_batch(missing))
+        await asyncio.wait_for(asyncio.shield(task), timeout=1.6)
+    except asyncio.TimeoutError:
         pass
 
 
 def overlay_live_items(data: dict[str, Any], snap_key: str, id_field: str, is_viewer: bool) -> dict[str, Any]:
     """Merge zero-lag live online/ips/speed state from /run/alyan-live.json onto cached account rows."""
+    _load_geo_cache_once()
     snap = read_live_snap()
     live_map = snap.get(snap_key)
     if not isinstance(live_map, dict):
@@ -568,6 +754,7 @@ def overlay_live_items(data: dict[str, Any], snap_key: str, id_field: str, is_vi
             r["ips"] = []
             r["bps"] = 0
             r["ip_isps"] = {}
+            r["ip_geo"] = {}
             if not is_viewer:
                 live_lo = int((live_map.get(r.get(id_field, ""), {}) or {}).get("last_online", 0) or 0)
                 db_lo = int(r.get("last_online", 0) or 0)
@@ -582,12 +769,16 @@ def overlay_live_items(data: dict[str, Any], snap_key: str, id_field: str, is_vi
             db_lo = int(r.get("last_online", 0) or 0)
             r["last_online"] = int(time.time()) if r["online"] > 0 else max(db_lo, live_lo)
             ip_isps: dict[str, str] = {}
+            ip_geo: dict[str, dict[str, str]] = {}
             for ip in ips:
-                if ip in ISP_CACHE:
-                    ip_isps[ip] = ISP_CACHE[ip]
+                if ip in GEO_CACHE:
+                    geo = GEO_CACHE[ip]
+                    ip_geo[ip] = geo
+                    ip_isps[ip] = geo.get("country") or geo.get("isp") or "Unknown"
                 else:
                     schedule_isp_lookup(ip)
             r["ip_isps"] = ip_isps
+            r["ip_geo"] = ip_geo
         items.append(r)
     return {**data, "items": items}
 
@@ -612,8 +803,10 @@ async def api_telemetry(request: Request, sess: dict = Depends(require_session))
 # ─── SSH Accounts Routes ─────────────────────────────────────────────────────
 @app.get("/api/ssh")
 async def api_ssh_list(request: Request, sess: dict = Depends(require_session)):
+    is_viewer = sess.get("role") == "viewer"
     data = await cached_ctl_read(f"ssh:{sess['username']}", ["ssh-list"], sess["username"], client_ip(request))
-    return overlay_live_items(data, "ssh_live", "username", sess.get("role") == "viewer")
+    await ensure_geo_for_snap(data, "ssh_live", "username", is_viewer)
+    return overlay_live_items(data, "ssh_live", "username", is_viewer)
 
 
 @app.post("/api/ssh")
@@ -659,8 +852,10 @@ async def api_ssh_delete(username: str, request: Request, sess: dict = Depends(r
 # ─── Xray Accounts Routes ────────────────────────────────────────────────────
 @app.get("/api/xray")
 async def api_xray_list(request: Request, sess: dict = Depends(require_session)):
+    is_viewer = sess.get("role") == "viewer"
     data = await cached_ctl_read(f"xray:{sess['username']}", ["xray-list"], sess["username"], client_ip(request))
-    return overlay_live_items(data, "xray_live", "uuid", sess.get("role") == "viewer")
+    await ensure_geo_for_snap(data, "xray_live", "uuid", is_viewer)
+    return overlay_live_items(data, "xray_live", "uuid", is_viewer)
 
 
 @app.post("/api/xray")
