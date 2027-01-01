@@ -8,6 +8,7 @@ ConditionPathExists=/etc/zivpn/config.json
 Type=simple
 User=root
 Environment=ZIVPN_LOG_LEVEL=info
+ExecStartPre=+/usr/local/bin/alyan-ctl --actor cli zivpn-fw
 ExecStart=/usr/local/bin/zivpn server -c /etc/zivpn/config.json
 Restart=always
 RestartSec=3
