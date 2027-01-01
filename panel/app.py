@@ -948,7 +948,10 @@ async def api_mtproto_delete(mtp_id: str, request: Request, sess: dict = Depends
 # ─── ZiVPN UDP Tunnel Routes ─────────────────────────────────────────────────
 @app.get("/api/zivpn")
 async def api_zivpn_list(request: Request, sess: dict = Depends(require_session)):
-    return await cached_ctl_read(f"ziv:{sess['username']}", ["zivpn-list"], sess["username"], client_ip(request))
+    is_viewer = sess.get("role") == "viewer"
+    data = await cached_ctl_read(f"ziv:{sess['username']}", ["zivpn-list"], sess["username"], client_ip(request))
+    await ensure_geo_for_snap(data, "zivpn_live", "id", is_viewer)
+    return overlay_live_items(data, "zivpn_live", "id", is_viewer)
 
 
 @app.post("/api/zivpn")
@@ -960,6 +963,8 @@ async def api_zivpn_create(request: Request, sess: dict = Depends(require_sessio
             "--username", str(b.get("username") or ""),
             "--password", str(b.get("password") or ""),
             "--days", str(int(float(b.get("days") or 30))),
+            "--gb-limit", str(float(b.get("gb_limit") or 0)),
+            "--ip-limit", str(int(float(b.get("ip_limit") or 0))),
             "--trial-minutes", str(max(0, int(float(b.get("trial_minutes") or 0)))),
         ],
         actor=sess["username"],
@@ -1099,7 +1104,8 @@ async def fetch_sub_data(token: str, ip: str) -> dict[str, Any]:
     live_key = raw.pop("live_key", "")
     if raw.get("active") and live_key:
         snap = read_live_snap()
-        skey = "xray_live" if raw.get("kind") == "xray" else "ssh_live"
+        kind_s = raw.get("kind")
+        skey = "xray_live" if kind_s == "xray" else ("zivpn_live" if kind_s == "zivpn" else "ssh_live")
         lrow = snap.get(skey, {}).get(live_key)
         if isinstance(lrow, dict):
             raw["online"] = int(lrow.get("online", 0))

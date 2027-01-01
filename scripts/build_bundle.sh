@@ -20,7 +20,7 @@ OUT_DIR="${1:-${ROOT_DIR}/dist}"
 WORK_DIR="$(mktemp -d /tmp/alyan-build.XXXXXX)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-mkdir -p "$OUT_DIR" "${WORK_DIR}/src" "${WORK_DIR}/pkg/runtime" "${WORK_DIR}/pkg/core" "${WORK_DIR}/pkg/panel/static" "${WORK_DIR}/pkg/bot" "${WORK_DIR}/pkg/cli" "${WORK_DIR}/pkg/services/systemd" "${WORK_DIR}/pkg/templates"
+mkdir -p "$OUT_DIR" "${WORK_DIR}/src" "${WORK_DIR}/pkg/runtime" "${WORK_DIR}/pkg/core" "${WORK_DIR}/pkg/bin" "${WORK_DIR}/pkg/panel/static" "${WORK_DIR}/pkg/bot" "${WORK_DIR}/pkg/cli" "${WORK_DIR}/pkg/services/systemd" "${WORK_DIR}/pkg/templates"
 
 echo "[1/5] Preparing build Python venv + Nuitka..."
 BUILD_VENV="${WORK_DIR}/bvenv"
@@ -107,6 +107,36 @@ cp -f "${ROOT_DIR}/services/systemd/"*.service "${WORK_DIR}/pkg/services/systemd
 cp -f "${ROOT_DIR}/cli/menu.sh" "${WORK_DIR}/pkg/cli/menu.sh"
 cp -f "${ROOT_DIR}/install.sh" "${WORK_DIR}/pkg/install.sh"
 chmod 0755 "${WORK_DIR}/pkg/cli/menu.sh" "${WORK_DIR}/pkg/install.sh"
+
+ZIV_SRC="${ZIVPN_BIN_PATH:-${ROOT_DIR}/dist_zivpn/zivpn-linux-${ARCH_TAG}}"
+if [[ ! -f "${ZIV_SRC}" ]]; then
+  echo "[5b/5] Building patched ZiVPN engine (apernet/hysteria + Zivpnudp headers)..."
+  GO_BIN="$(command -v go || true)"
+  NEED_GO=1
+  if [[ -n "$GO_BIN" ]]; then
+    GO_VER="$("$GO_BIN" version | sed -n 's/.*go\([0-9]*\)\.\([0-9]*\).*/\1.\2/p' | head -n1)"
+    if awk "BEGIN{exit !(${GO_VER:-0} >= 1.26)}"; then
+      NEED_GO=0
+    fi
+  fi
+  if [[ "$NEED_GO" -eq 1 ]]; then
+    GO_URL="https://go.dev/dl/go1.26.0.linux-${ARCH_TAG}.tar.gz"
+    echo "[5b/5] Downloading Go 1.26.0 (${ARCH_TAG})..."
+    mkdir -p "${WORK_DIR}/go_sdk"
+    curl -fsSL "$GO_URL" | tar -C "${WORK_DIR}/go_sdk" -xz
+    export GOROOT="${WORK_DIR}/go_sdk/go"
+    export PATH="${GOROOT}/bin:${PATH}"
+  fi
+  VERIFY_ARG=""
+  if [[ "${ARCH_TAG}" == "amd64" ]] && command -v openssl >/dev/null 2>&1; then
+    VERIFY_ARG="--verify"
+  fi
+  ZIV_SRC="${WORK_DIR}/zivpn-out/zivpn-linux-${ARCH_TAG}"
+  GOPATH="${WORK_DIR}/gopath" GOCACHE="${WORK_DIR}/gocache" \
+    bash "${ROOT_DIR}/scripts/build_zivpn.sh" "${ARCH_TAG}" "${ZIV_SRC}" ${VERIFY_ARG}
+fi
+cp -f "${ZIV_SRC}" "${WORK_DIR}/pkg/bin/zivpn"
+chmod 0755 "${WORK_DIR}/pkg/bin/zivpn"
 
 # Safety verification: assert ZERO .py files inside package
 if find "${WORK_DIR}/pkg" -name "*.py" | grep -q .; then

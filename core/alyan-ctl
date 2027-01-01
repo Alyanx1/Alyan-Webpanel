@@ -48,6 +48,10 @@ MTPROTO_METRICS_PORT = 9785
 ZIVPN_BIN = Path("/usr/local/bin/zivpn")
 ZIVPN_CONF_DIR = Path("/etc/zivpn")
 ZIVPN_CONF = ZIVPN_CONF_DIR / "config.json"
+ZIVPN_SECRET_FILE = ZIVPN_CONF_DIR / ".api_secret"
+ZIVPN_AUTH_CACHE = Path("/run/alyan-zivpn-auth.json")
+ZIVPN_TS_PORT = 5668
+ZIVPN_AUTH_PORT = 5669
 ZIVPN_CHAIN = "ALYAN_ZIVPN"
 BANNER_FILE = ETC_DIR / "banner.txt"
 CREDS_FILE = ETC_DIR / "credentials.txt"
@@ -172,15 +176,19 @@ def get_db() -> sqlite3.Connection:
             trial_exp  INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS zivpn_users (
-            id         TEXT PRIMARY KEY,
-            username   TEXT NOT NULL,
-            password   TEXT NOT NULL,
-            expiry     TEXT NOT NULL,
-            status     TEXT NOT NULL DEFAULT 'active',
-            owner      TEXT NOT NULL DEFAULT 'admin',
-            created    TEXT NOT NULL,
-            sub_token  TEXT NOT NULL DEFAULT '',
-            trial_exp  INTEGER NOT NULL DEFAULT 0
+            id          TEXT PRIMARY KEY,
+            username    TEXT NOT NULL,
+            password    TEXT NOT NULL,
+            used_bytes  INTEGER NOT NULL DEFAULT 0,
+            gb_limit    REAL NOT NULL DEFAULT 0,
+            ip_limit    INTEGER NOT NULL DEFAULT 0,
+            expiry      TEXT NOT NULL,
+            status      TEXT NOT NULL DEFAULT 'active',
+            owner       TEXT NOT NULL DEFAULT 'admin',
+            created     TEXT NOT NULL,
+            sub_token   TEXT NOT NULL DEFAULT '',
+            trial_exp   INTEGER NOT NULL DEFAULT 0,
+            last_online INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS audit_log (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -205,6 +213,17 @@ def get_db() -> sqlite3.Connection:
         """
     )
     conn.execute("UPDATE admins SET scope = 'all' WHERE role = 'viewer';")
+    ziv_cols = {r[1] for r in conn.execute("PRAGMA table_info(zivpn_users)").fetchall()}
+    for col, ddl in (
+        ("used_bytes", "INTEGER NOT NULL DEFAULT 0"),
+        ("gb_limit", "REAL NOT NULL DEFAULT 0"),
+        ("ip_limit", "INTEGER NOT NULL DEFAULT 0"),
+        ("sub_token", "TEXT NOT NULL DEFAULT ''"),
+        ("trial_exp", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_online", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if col not in ziv_cols:
+            conn.execute(f"ALTER TABLE zivpn_users ADD COLUMN {col} {ddl}")
     for tbl in ("ssh_users", "xray_users"):
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
         if "sub_token" not in cols:
@@ -668,15 +687,44 @@ def apply_zivpn_firewall_only(conn: sqlite3.Connection) -> dict:
     return {"ok": True, "enabled": bool(cfg.get("enabled")), "port": cfg["port"], "hop": f"{cfg['hop_start']}:{cfg['hop_end']}"}
 
 
-def sync_zivpn_config(conn: sqlite3.Connection, apply_service: bool = True, force_restart: bool = False) -> None:
-    cfg = get_zivpn_cfg(conn)
-    _ensure_zivpn_tls_certs()
+def _ensure_zivpn_api_secret() -> str:
+    ZIVPN_CONF_DIR.mkdir(parents=True, exist_ok=True)
+    if ZIVPN_SECRET_FILE.exists():
+        val = ZIVPN_SECRET_FILE.read_text(encoding="utf-8", errors="ignore").strip()
+        if len(val) >= 16:
+            return val
+    sec = secrets.token_hex(24)
+    tmp = ZIVPN_CONF_DIR / ".api_secret.tmp"
+    tmp.write_text(sec + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(ZIVPN_SECRET_FILE)
+    return sec
 
+
+def _kick_zivpn_ids(ziv_ids: list[str]) -> None:
+    ids = [str(z) for z in ziv_ids if z]
+    if not ids or not ZIVPN_SECRET_FILE.exists():
+        return
+    try:
+        sec = _ensure_zivpn_api_secret()
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{ZIVPN_TS_PORT}/kick",
+            data=json.dumps(ids).encode("utf-8"),
+            headers={"Authorization": sec, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.5):
+            pass
+    except Exception:
+        pass
+
+
+def sync_zivpn_auth_state(conn: sqlite3.Connection, secret: str | None = None) -> None:
+    sec = secret or _ensure_zivpn_api_secret()
     today_s = dt.date.today().isoformat()
     now_ts = int(time.time())
-    rows = conn.execute("SELECT password, expiry, trial_exp FROM zivpn_users WHERE status = 'active' ORDER BY rowid ASC").fetchall()
-    passwords: list[str] = []
-    seen_pw: set[str] = set()
+    rows = conn.execute("SELECT * FROM zivpn_users WHERE status = 'active' ORDER BY rowid ASC").fetchall()
+    users: dict[str, dict] = {}
     for r in rows:
         exp = str(r["expiry"] or "")
         t_exp = int(r["trial_exp"] or 0)
@@ -685,26 +733,57 @@ def sync_zivpn_config(conn: sqlite3.Connection, apply_service: bool = True, forc
         if t_exp > 0 and now_ts >= t_exp:
             continue
         pw = str(r["password"] or "")
-        if pw and pw not in seen_pw:
-            seen_pw.add(pw)
-            passwords.append(pw)
+        if not pw:
+            continue
+        used_b = int(r["used_bytes"] or 0) if "used_bytes" in r.keys() else 0
+        gb_lim = float(r["gb_limit"] or 0) if "gb_limit" in r.keys() else 0.0
+        ip_lim = int(r["ip_limit"] or 0) if "ip_limit" in r.keys() else 0
+        if gb_lim > 0 and used_b >= int(gb_lim * 1073741824):
+            continue
+        users[pw] = {
+            "id": r["id"],
+            "username": r["username"],
+            "ip_limit": ip_lim,
+            "gb_limit": gb_lim,
+            "used_bytes": used_b,
+            "expiry": exp,
+            "trial_exp": t_exp,
+        }
+    payload = {"secret": sec, "ts_port": ZIVPN_TS_PORT, "users": users, "updated_at": now_ts}
+    tmp = ZIVPN_AUTH_CACHE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(ZIVPN_AUTH_CACHE)
 
-    if len(passwords) == 0:
-        auth_passwords = list(_ZIVPN_DISABLED_SENTINEL)
-    elif len(passwords) == 1:
-        # Upstream udp-zivpn drops active handshakes when config has only 1 password entry
-        auth_passwords = [passwords[0], passwords[0]]
-    else:
-        auth_passwords = passwords
+
+def sync_zivpn_config(conn: sqlite3.Connection, apply_service: bool = True, force_restart: bool = False) -> None:
+    cfg = get_zivpn_cfg(conn)
+    _ensure_zivpn_tls_certs()
+    sec = _ensure_zivpn_api_secret()
+    sync_zivpn_auth_state(conn, secret=sec)
 
     conf_obj = {
         "listen": f":{int(cfg['port'])}",
-        "cert": str(ZIVPN_CONF_DIR / "server.crt"),
-        "key": str(ZIVPN_CONF_DIR / "server.key"),
-        "obfs": cfg["obfs"],
+        "tls": {
+            "cert": str(ZIVPN_CONF_DIR / "server.crt"),
+            "key": str(ZIVPN_CONF_DIR / "server.key"),
+            "sniGuard": "disable",
+        },
+        "obfs": {
+            "type": "salamander",
+            "salamander": {
+                "password": cfg["obfs"],
+            },
+        },
         "auth": {
-            "mode": "passwords",
-            "config": auth_passwords,
+            "type": "http",
+            "http": {
+                "url": f"http://127.0.0.1:{ZIVPN_AUTH_PORT}/auth?secret={sec}",
+            },
+        },
+        "trafficStats": {
+            "listen": f"127.0.0.1:{ZIVPN_TS_PORT}",
+            "secret": sec,
         },
     }
     new_txt = json.dumps(conf_obj, indent=2) + "\n"
@@ -1416,7 +1495,12 @@ def build_overview_payload(conn: sqlite3.Connection, actor_info: dict) -> dict:
     )
 
     ziv_rows = [r for r in conn.execute("SELECT id, owner, status FROM zivpn_users").fetchall() if can_access_owner(actor_info, r["owner"])]
-    ziv_online = int(snap.get("zivpn_online", 0)) if ziv_rows else 0
+    ziv_live = snap.get("zivpn_live", {})
+    ziv_online = (
+        sum(int(ziv_live.get(r["id"], {}).get("online", 0)) for r in ziv_rows if r["status"] == "active")
+        if ziv_live
+        else (int(snap.get("zivpn_online", 0)) if ziv_rows else 0)
+    )
 
     cpu_pct = int(snap.get("cpu_pct", inst["cpu_pct"]))
     ram_pct = int(snap.get("ram_pct", inst["ram_pct"]))
@@ -2154,16 +2238,24 @@ def resolve_zivpn_public_host(conn: sqlite3.Connection, ziv_cfg: dict | None = N
 
 
 def format_zivpn_row(row: sqlite3.Row, proxy_host: str, ziv_cfg: dict, is_viewer: bool = False) -> dict:
+    keys = row.keys()
     return {
         "id": row["id"],
         "username": row["username"],
         "password": "••••••••" if is_viewer else row["password"],
+        "used_bytes": int(row["used_bytes"] or 0) if "used_bytes" in keys else 0,
+        "gb_limit": float(row["gb_limit"] or 0) if "gb_limit" in keys else 0.0,
+        "ip_limit": int(row["ip_limit"] or 0) if "ip_limit" in keys else 0,
+        "online": 0,
+        "bps": 0,
+        "ips": [],
+        "last_online": int(row["last_online"] or 0) if "last_online" in keys and not is_viewer else 0,
         "expiry": row["expiry"],
         "status": row["status"],
         "owner": row["owner"],
         "created": row["created"],
-        "sub_token": "" if is_viewer else (row["sub_token"] if "sub_token" in row.keys() else ""),
-        "trial_exp": int(row["trial_exp"]) if "trial_exp" in row.keys() and row["trial_exp"] else 0,
+        "sub_token": "" if is_viewer else (row["sub_token"] if "sub_token" in keys else ""),
+        "trial_exp": int(row["trial_exp"]) if "trial_exp" in keys and row["trial_exp"] else 0,
         "host": proxy_host,
         "port": int(ziv_cfg.get("port") or 5667),
         "hop_range": f"{int(ziv_cfg.get('hop_start') or 6000)}-{int(ziv_cfg.get('hop_end') or 19999)}",
@@ -2191,6 +2283,8 @@ def zivpn_add(
     username: str,
     password: str = "",
     days: int = 30,
+    gb_limit: float = 0.0,
+    ip_limit: int = 0,
     ip: str = "local",
     trial_minutes: int = 0,
 ) -> dict:
@@ -2215,14 +2309,16 @@ def zivpn_add(
     today = dt.date.today().isoformat()
     owner = actor_info["username"]
     sub_tok = new_sub_token(conn)
+    gb_val = max(0.0, float(gb_limit or 0.0))
+    ip_val = max(0, int(ip_limit or 0))
     conn.execute(
         """
-        INSERT INTO zivpn_users (id, username, password, expiry, status, owner, created, sub_token, trial_exp)
-        VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)
+        INSERT INTO zivpn_users (id, username, password, used_bytes, gb_limit, ip_limit, expiry, status, owner, created, sub_token, trial_exp)
+        VALUES (?, ?, ?, 0, ?, ?, ?, 'active', ?, ?, ?, ?)
         """,
-        (ziv_id, u, pw, exp_date, owner, today, sub_tok, trial_exp),
+        (ziv_id, u, pw, gb_val, ip_val, exp_date, owner, today, sub_tok, trial_exp),
     )
-    audit_msg = f"user={u} trial={t_mins}m" if t_mins > 0 else f"user={u}"
+    audit_msg = f"user={u} trial={t_mins}m" if t_mins > 0 else f"user={u} gb={gb_val} ip={ip_val}"
     add_audit(conn, owner, "zivpn_trial" if t_mins > 0 else "zivpn_create", audit_msg, ip)
     conn.commit()
     sync_zivpn_config(conn, apply_service=True)
@@ -2259,19 +2355,28 @@ def zivpn_edit(conn: sqlite3.Connection, actor_info: dict, ziv_id: str, payload:
         expiry = (dt.date.today() + dt.timedelta(days=max(1, int(float(payload["days"]))))).isoformat()
         trial_exp = 0
 
+    gb_val = max(0.0, float(payload["gb_limit"])) if payload.get("gb_limit") not in (None, "") else float(row["gb_limit"] or 0)
+    ip_val = max(0, int(payload["ip_limit"])) if payload.get("ip_limit") not in (None, "") else int(row["ip_limit"] or 0)
+    reset_flag = bool(payload.get("reset_usage") or payload.get("reset_quota"))
+    used_b = 0 if reset_flag else int(row["used_bytes"] or 0)
     status = payload["status"] if payload.get("status") in ("active", "disabled") else row["status"]
+    if reset_flag and payload.get("status") not in ("active", "disabled"):
+        if not (expiry and expiry < dt.date.today().isoformat()):
+            status = "active"
     conn.execute(
         """
         UPDATE zivpn_users
-           SET username = ?, password = ?, expiry = ?, status = ?, trial_exp = ?
+           SET username = ?, password = ?, gb_limit = ?, ip_limit = ?, used_bytes = ?, expiry = ?, status = ?, trial_exp = ?
          WHERE id = ?
         """,
-        (new_u, new_pw, expiry, status, trial_exp, ziv_id),
+        (new_u, new_pw, gb_val, ip_val, used_b, expiry, status, trial_exp, ziv_id),
     )
-    act_tag = f"zivpn_{status}" if payload.get("status") else "zivpn_edit"
-    add_audit(conn, actor_info["username"], act_tag, f"user={new_u}", ip)
+    act_tag = "zivpn_reset" if reset_flag else (f"zivpn_{status}" if payload.get("status") else "zivpn_edit")
+    add_audit(conn, actor_info["username"], act_tag, f"user={new_u} gb={gb_val} ip={ip_val}", ip)
     conn.commit()
     sync_zivpn_config(conn, apply_service=True)
+    if status == "disabled" or new_pw != row["password"]:
+        _kick_zivpn_ids([ziv_id])
 
     updated = conn.execute("SELECT * FROM zivpn_users WHERE id = ?", (ziv_id,)).fetchone()
     cfg = build_cfg_dict(conn)
@@ -2292,11 +2397,12 @@ def zivpn_del(conn: sqlite3.Connection, actor_info: dict, ziv_id: str, ip: str =
     add_audit(conn, actor_info["username"], "zivpn_delete", f"user={row['username']}", ip)
     conn.commit()
     sync_zivpn_config(conn, apply_service=True)
+    _kick_zivpn_ids([ziv_id])
     return {"ok": True}
 
 
 # ─── System Settings, Bot, Wire-Speed Stack Repair & Init ────────────────────
-RESERVED_INTERNAL_PORTS = {22, 80, 109, 143, 443, 2095, 4443, 7700, 8880, 8884, 9785, 10085, 20001, 20002, 20003, 20004, 20005}
+RESERVED_INTERNAL_PORTS = {22, 80, 109, 143, 443, 2095, 4443, 5668, 5669, 7700, 8880, 8884, 9785, 10085, 20001, 20002, 20003, 20004, 20005}
 
 
 def ensure_self_signed_ssl(domain: str):
@@ -3041,6 +3147,14 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
     zrow = conn.execute("SELECT * FROM zivpn_users WHERE sub_token = ?", (tok,)).fetchone()
     if zrow:
         is_active, reason, exp_ts, days_left, trial_exp = _eval_sub_validity(zrow, today_d, today_s)
+        snap = {}
+        try:
+            if LIVE_SNAP.exists():
+                snap = json.loads(LIVE_SNAP.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            snap = {}
+        zkeys = zrow.keys()
+        online_cnt = int((snap.get("zivpn_live") or {}).get(zrow["id"], {}).get("online", 0)) if is_active else 0
         ziv_cfg = get_zivpn_cfg(conn)
         proxy_host = resolve_zivpn_public_host(conn, ziv_cfg)
         return {
@@ -3050,10 +3164,10 @@ def sub_lookup(conn: sqlite3.Connection, token: str) -> dict:
             "proto": "ZIVPN",
             "active": is_active,
             "reason": reason,
-            "online": 0,
-            "ip_limit": 0,
-            "used_bytes": 0,
-            "gb_limit": 0.0,
+            "online": online_cnt,
+            "ip_limit": int(zrow["ip_limit"] or 0) if "ip_limit" in zkeys else 0,
+            "used_bytes": int(zrow["used_bytes"] or 0) if "used_bytes" in zkeys else 0,
+            "gb_limit": float(zrow["gb_limit"] or 0.0) if "gb_limit" in zkeys else 0.0,
             "expiry": zrow["expiry"],
             "expire_ts": exp_ts,
             "trial_exp": trial_exp,
@@ -3361,6 +3475,8 @@ def main():
     p_zadd.add_argument("--username", required=True)
     p_zadd.add_argument("--password", default="")
     p_zadd.add_argument("--days", type=int, default=30)
+    p_zadd.add_argument("--gb-limit", type=float, default=0.0)
+    p_zadd.add_argument("--ip-limit", type=int, default=0)
     p_zadd.add_argument("--trial-minutes", type=int, default=0)
 
     p_zedit = sub.add_parser("zivpn-edit")
@@ -3501,7 +3617,7 @@ def main():
         elif args.cmd == "zivpn-list":
             out = zivpn_list(conn, actor_info)
         elif args.cmd == "zivpn-add":
-            out = zivpn_add(conn, actor_info, args.username, args.password, args.days, ip=cip, trial_minutes=args.trial_minutes)
+            out = zivpn_add(conn, actor_info, args.username, args.password, args.days, args.gb_limit, args.ip_limit, ip=cip, trial_minutes=args.trial_minutes)
         elif args.cmd == "zivpn-edit":
             out = zivpn_edit(conn, actor_info, args.id, json.loads(args.json), ip=cip)
         elif args.cmd == "zivpn-del":

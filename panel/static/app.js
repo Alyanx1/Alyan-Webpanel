@@ -698,6 +698,7 @@
     if (STATE.me && STATE.me.role === 'viewer') return;
     const isSsh = kind === 'ssh';
     const isMtp = kind === 'mtproto';
+    const isZiv = kind === 'zivpn';
     const randTag = randHex(4);
     const defUser = `trial_${randTag}`;
     const defPass = randHex(6);
@@ -711,13 +712,13 @@
       { label: '24 hr', val: 24, unit: 'hr' }
     ];
     openSheet(
-      isSsh ? 'Create SSH Quick Trial' : (isMtp ? 'Create MTProto Quick Trial' : `Create ${proto.toUpperCase()} Quick Trial`),
+      isSsh ? 'Create SSH Quick Trial' : (isMtp ? 'Create MTProto Quick Trial' : (isZiv ? 'Create ZiVPN Quick Trial' : `Create ${proto.toUpperCase()} Quick Trial`)),
       'AUTO-DELETE TRIAL GENERATOR',
       `
       <form class="stack" id="trialForm" autocomplete="off">
         <div class="${isMtp ? 'stack' : 'row2'}">
           <label class="field"><span>Trial Username</span><input name="username" required pattern="[A-Za-z0-9_-]{1,31}" value="${defUser}" /></label>
-          ${isSsh
+          ${(isSsh || isZiv)
             ? `<label class="field"><span>Password</span><input name="password" required value="${defPass}" /></label>`
             : (isMtp ? '' : `<label class="field"><span>Protocol</span>
                 <select name="proto">
@@ -804,6 +805,11 @@
           toast(`Trial MTProto ${r.item.username} created (${fd.trial_minutes}m)`);
           if (onCreated) onCreated();
           showMtprotoLinks(r.item);
+        } else if (isZiv) {
+          const r = await api('/zivpn', { method: 'POST', body: fd });
+          toast(`Trial ZiVPN ${r.item.username} created (${fd.trial_minutes}m)`);
+          if (onCreated) onCreated();
+          showZivpnTicket(r.item, r.cfg && r.cfg.zivpn);
         } else {
           const r = await api('/xray', { method: 'POST', body: fd });
           STATE.xrayProto = r.item.proto;
@@ -1105,7 +1111,7 @@
       if (!grp) return;
       $$('.ip-geo-fbtn', grp).forEach(b => b.classList.toggle('on', b.dataset.cc === cc));
       $$('.ip-geo-chip', grp).forEach(el => { el.hidden = (cc !== 'ALL' && el.dataset.cc !== cc); });
-      const liveBody = grp.closest('#sshLiveSheetBody, #xrayLiveSheetBody');
+      const liveBody = grp.closest('#sshLiveSheetBody, #xrayLiveSheetBody, #zivLiveSheetBody');
       if (liveBody) liveBody._lastHtmlKey = null;
     };
     wrap.onclick = (e) => { if (e.target === wrap) closeSheet(); };
@@ -3530,7 +3536,7 @@
     }, 3000);
   }
 
-  /* ═════════════════════ 7B. ZIVPN UDP (High-Speed UDP Tunnel) ═════════════════════ */
+  /* ═════════════════════ 7B. ZIVPN UDP (High-Speed UDP Tunnel · Accurate GB + Geo) ═════════════════════ */
   function buildZivpnTicketText(u, zivCfg, cfg) {
     const host = (u && u.host) || (zivCfg && zivCfg.public_host) || (cfg && cfg.domain && cfg.domain !== 'localhost' ? cfg.domain : (cfg && cfg.ip)) || 'localhost';
     const port = (u && u.port) || (zivCfg && zivCfg.port) || 5667;
@@ -3545,6 +3551,8 @@
       `Port Hop  : ${hop}`,
       `OBFS Pass : ${obfs}`,
       `Password  : ${u.password}`,
+      `Data Limit: ${u.gb_limit > 0 ? u.gb_limit + ' GB' : 'Unlimited'}`,
+      `User Limit: ${u.ip_limit > 0 ? u.ip_limit + ' Users' : 'Unlimited'}`,
       `Expiry    : ${u.expiry}`
     ];
     if (subUrl) lines.push(`Sub Link  : ${subUrl}`);
@@ -3567,6 +3575,8 @@
           <div class="tk-row"><span>UDP Port</span><b>${esc(port)} (Hop ${esc(hop)})</b><button type="button" class="icon-btn sm" data-zcp="${esc(port)}">${ic('copy')}</button></div>
           <div class="tk-row"><span>OBFS Pass</span><b>${esc(obfs)}</b><button type="button" class="icon-btn sm" data-zcp="${esc(obfs)}">${ic('copy')}</button></div>
           <div class="tk-row"><span>Password</span><b>${esc(u.password)}</b><button type="button" class="icon-btn sm" data-zcp="${esc(u.password)}">${ic('copy')}</button></div>
+          <div class="tk-row"><span>Data Quota</span><b>${fmtBytes(u.used_bytes || 0)} / ${u.gb_limit > 0 ? esc(u.gb_limit) + ' GB' : 'Unlimited'}</b><span></span></div>
+          <div class="tk-row"><span>User Limit</span><b>${u.ip_limit > 0 ? esc(u.ip_limit) + ' Users' : 'Unlimited'}</b><span></span></div>
           <div class="tk-row"><span>Expiry</span><b>${esc(u.expiry)} (${daysLeft(u.expiry)}d)</b><span></span></div>
           ${subUrl ? `
           <div class="tk-sec"></div>
@@ -3653,10 +3663,21 @@
             <input name="password" value="${esc(isEdit ? existing.password : '')}" placeholder="Auto or custom password" autocomplete="off"/>
           </label>
         </div>
+        <div class="row2">
+          <label class="field">
+            <span>Data Limit (GB · 0 = Unlimited)</span>
+            <div class="stepper"><button type="button">−</button><input name="gb_limit" type="number" min="0" step="any" value="${isEdit ? Number(existing.gb_limit || 0) : 0}" data-step="10"/><button type="button">+</button></div>
+          </label>
+          <label class="field">
+            <span>User Limit (0 = Unlimited)</span>
+            <div class="stepper"><button type="button">−</button><input name="ip_limit" type="number" min="0" value="${isEdit ? Number(existing.ip_limit || 0) : 2}" data-step="1"/><button type="button">+</button></div>
+          </label>
+        </div>
         <label class="field">
           <span>${isEdit ? 'Reset Expiry (Days from today · optional)' : 'Expiry (Days)'}</span>
           <div class="stepper"><button type="button">−</button><input name="days" type="number" min="1" value="${isEdit ? '' : '30'}" placeholder="${isEdit ? 'Keep current (' + esc(existing.expiry) + ')' : '30'}" data-step="5"/><button type="button">+</button></div>
         </label>
+        ${dataResetBoxHtml(existing)}
         <div class="foot">
           <button type="button" class="btn" id="zivCancel">Cancel</button>
           <button type="submit" class="btn btn-flame" id="zivSubmit">${ic(isEdit ? 'check' : 'plus')}<span>${isEdit ? 'Save Changes' : 'Create User'}</span></button>
@@ -3664,6 +3685,14 @@
       </form>`);
     const sh = $('#sheet');
     bindSteppers(sh);
+    if (existing) {
+      bindDataResetFlow({
+        root: sh,
+        existing,
+        patchUrl: `/zivpn/${encodeURIComponent(existing.id)}`,
+        onDone: () => { if (onSaved) onSaved(); }
+      });
+    }
     $('#zivCancel', sh).onclick = closeSheet;
     $('#zivUserForm', sh).onsubmit = async (e) => {
       e.preventDefault();
@@ -3672,7 +3701,11 @@
       btn.disabled = true;
       try {
         if (isEdit) {
-          const body = { username: fd.username };
+          const body = {
+            username: fd.username,
+            gb_limit: Math.max(0, Number(fd.gb_limit || 0)),
+            ip_limit: Math.max(0, Number(fd.ip_limit || 0))
+          };
           if (String(fd.password || '').trim()) body.password = String(fd.password).trim();
           if (String(fd.days || '').trim()) body.days = Math.max(1, Number(fd.days));
           const r = await api(`/zivpn/${encodeURIComponent(existing.id)}`, { method: 'PATCH', body });
@@ -3685,6 +3718,8 @@
             body: {
               username: fd.username,
               password: String(fd.password || '').trim(),
+              gb_limit: Math.max(0, Number(fd.gb_limit || 0)),
+              ip_limit: Math.max(0, Number(fd.ip_limit || 0)),
               days: Math.max(1, Number(fd.days || 30))
             }
           });
@@ -3711,11 +3746,39 @@
     const isViewer = STATE.me && STATE.me.role === 'viewer';
     let zivBusy = false;
 
+    const zivSheetHtml = (groups) => connectedIpsSheetHtml(groups, 'No active ZiVPN UDP sessions right now.');
+    const getLiveIpGroups = () => items
+      .filter(u => u.status !== 'disabled' && u.ips && u.ips.length > 0)
+      .map(u => ({
+        user: u.username,
+        items: u.ips.map(ip => ({
+          ip,
+          geo: (u.ip_geo && u.ip_geo[ip]) || null,
+          isp: (u.ip_isps && u.ip_isps[ip]) || ''
+        }))
+      }));
+    const countLiveIps = (groups) => groups.reduce((acc, g) => acc + g.items.length, 0);
+    const getLiveUsersTotal = () => items.reduce((acc, u) => acc + (u.status === 'disabled' ? 0 : (Number(u.online || 0) || (u.ips || []).length || 0)), 0);
+    const getLiveUsersList = () => items
+      .filter(u => u.status !== 'disabled' && (Number(u.online || 0) > 0 || (u.ips && u.ips.length > 0)))
+      .map(u => ({
+        user: u.username,
+        online: Number(u.online || 0) || (u.ips || []).length || 0,
+        limit: u.ip_limit > 0 ? `${u.ip_limit} Users` : 'Unlimited'
+      }));
+    const zivUsersSheetHtml = (usersList) => usersList.length
+      ? `<div class="tbl-wrap"><table><thead><tr><th>Account</th><th>Live Users (Active Sessions)</th><th>User Limit</th></tr></thead><tbody>${usersList.map(r => `<tr><td><b>${esc(r.user)}</b></td><td><span class="pill lit"><i class="dot lit"></i>${r.online} Active</span></td><td>${r.limit}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="empty"><p>No active ZiVPN UDP user sessions right now.</p></div>`;
+
     setBayHead(
       'UDP ACCELERATION ENGINE',
       'ZiVPN UDP',
-      'UDP Port 5667 · Hopping 6000–19999 · Zero SSH / Xray / MTProto Conflict',
-      isViewer ? '' : `<button class="btn btn-flame sm" id="btnZivAdd">${ic('plus')}<span>Create ZiVPN User</span></button>`
+      'UDP Port 5667 · Hopping 6000–19999 · Live GB Quota & Real-IP Correlator',
+      isViewer ? '' : `
+        <button class="btn sm" id="btnZivLiveIps">${ic('wifi')}<span id="btnZivLiveIpsTxt">Connected IPs (${countLiveIps(getLiveIpGroups())})</span></button>
+        <button class="btn sm" id="btnZivLiveUsers">${ic('user')}<span id="btnZivLiveUsersTxt">Live Users (${getLiveUsersTotal()})</span></button>
+        <button class="btn sm" id="btnZivTrial">${ic('bolt')}<span>Quick Trial</span></button>
+        <button class="btn btn-flame sm" id="btnZivAdd">${ic('plus')}<span>Create ZiVPN User</span></button>`
     );
 
     const hostLabel = () => ziv.public_host || (cfg.domain && cfg.domain !== 'localhost' ? cfg.domain : cfg.ip) || 'localhost';
@@ -3743,7 +3806,7 @@
 
       <div class="toolbar">
         <div class="search">${ic('search')}<input id="zivSearch" placeholder="Filter ZiVPN accounts by name or expiry…" value="${esc(STATE.searchZivpn)}"/></div>
-        <div class="chips"><span class="pill" id="zivCountPill">${items.length} total</span></div>
+        <div class="chips"><span class="pill" id="zivCountPill">${items.length} shown</span></div>
       </div>
 
       <div id="zivCardHost"></div>`);
@@ -3770,6 +3833,21 @@
       if (oEl) oEl.textContent = ziv.obfs || 'zivpn';
       const uEl = $('#zivUserCount');
       if (uEl) uEl.textContent = String(items.length);
+      const liveGroups = getLiveIpGroups();
+      const liveBtnTxt = $('#btnZivLiveIpsTxt');
+      if (liveBtnTxt) liveBtnTxt.textContent = `Connected IPs (${countLiveIps(liveGroups)})`;
+      const liveUsersTxt = $('#btnZivLiveUsersTxt');
+      if (liveUsersTxt) liveUsersTxt.textContent = `Live Users (${getLiveUsersTotal()})`;
+      const openModalBody = $('#zivLiveSheetBody');
+      if (openModalBody) {
+        patchHtmlKeepScroll(openModalBody, zivSheetHtml(liveGroups), liveIpGroupsKey(liveGroups));
+      }
+      const openUsersModalBody = $('#zivUsersSheetBody');
+      if (openUsersModalBody) {
+        const liveUsers = getLiveUsersList();
+        const uKey = liveUsers.map(r => `${r.user}|${r.online}|${r.limit}`).join(';');
+        patchHtmlKeepScroll(openUsersModalBody, zivUsersSheetHtml(liveUsers), uKey);
+      }
       paintZivCards();
     };
 
@@ -3781,26 +3859,37 @@
       const cp = $('#zivCountPill');
       if (cp) cp.textContent = `${filtered.length} shown`;
 
-      const renderKey = `${ziv.port}:${ziv.obfs}:${ziv.public_host || ''}:${q}|` + filtered.map(u => `${u.id}:${u.username}:${u.password}:${u.status}:${u.expiry}`).join('|');
+      const renderKey = `${ziv.port}:${ziv.obfs}:${ziv.public_host || ''}:${q}|` + filtered.map(u => `${u.id}:${u.username}:${u.password}:${u.status}:${u.expiry}:${u.used_bytes}:${u.gb_limit}:${u.ip_limit}:${u.online}:${u.bps}:${u.last_online}:${u.trial_exp}:${(u.ips || []).join(',')}`).join('|');
       if (host._lastRenderKey === renderKey) return;
       host._lastRenderKey = renderKey;
 
       host.innerHTML = filtered.length ? `<div class="cards">${filtered.map(u => {
         const isDis = u.status === 'disabled';
-        const dLeft = daysLeft(u.expiry);
+        const onlineCnt = !isDis ? Number(u.online || (u.ips ? u.ips.length : 0) || 0) : 0;
+        const pct = u.gb_limit > 0 ? Math.min(100, (Number(u.used_bytes || 0) / (u.gb_limit * 1024 * 1024 * 1024)) * 100) : 0;
+        const hasTrial = Number(u.trial_exp || 0) > 0;
+        const badgeHtml = isDis
+          ? `<span class="pill is-disabled">disabled</span>`
+          : `<span class="pill ${onlineCnt > 0 ? 'lit' : 'off'}"><i class="dot ${onlineCnt > 0 ? 'lit' : ''}"></i>${onlineCnt > 0 ? 'online' : 'offline'}</span>`;
         return `
         <article class="mod acc ${isDis ? 'acc-disabled' : ''}">
           <div class="acc-top">
-            ${hexAvatar((u.username || 'Z')[0].toUpperCase(), !isDis)}
+            ${hexAvatar((u.username || 'Z')[0].toUpperCase(), !isDis && onlineCnt > 0)}
             <div>
-              <div class="acc-n">${esc(u.username)} ${isDis ? `<span class="pill is-disabled">disabled</span>` : `<span class="pill lit">active</span>`}</div>
-              <div class="acc-m">OBFS: <b>${esc(u.obfs || ziv.obfs || 'zivpn')}</b> · Port: <b>${esc(u.port || 5667)}</b> (Hop ${esc(u.hop_range || '6000-19999')})</div>
+              <div class="acc-n">${esc(u.username)} ${badgeHtml} ${hasTrial ? `<span class="pill lit">TRIAL · ${fmtTrialLeft(u.trial_exp)}</span>` : ''}</div>
+              <div class="acc-m">OBFS <b>${esc(u.obfs || ziv.obfs || 'zivpn')}</b> · port <b>${esc(u.port || 5667)}</b> · ${hasTrial ? `auto-del in <b>${fmtTrialLeft(u.trial_exp)}</b>` : `exp <b>${esc(u.expiry)}</b> (${daysLeft(u.expiry)}d)`}</div>
+              ${lastOnlineHtml(u.last_online, onlineCnt, isDis)}
+              <div class="uuid" data-zpass="${esc(u.password)}" title="Copy ZiVPN password">pass: <b>${esc(u.password)}</b> ${ic('copy')}</div>
             </div>
           </div>
+          <div class="meter">
+            <div class="meter-h"><span>DATA QUOTA</span><b>${fmtBytes(u.used_bytes)} / ${u.gb_limit > 0 ? u.gb_limit + ' GB' : '∞'}</b></div>
+            <div class="bar ${u.gb_limit > 0 ? '' : 'inf'}"><i style="width:${pct.toFixed(1)}%"></i></div>
+          </div>
           <div class="acc-stats">
-            <div class="st"><span>PASSWORD</span><b>${esc(u.password)}</b></div>
-            <div class="st"><span>EXPIRY</span><b>${dLeft}d</b></div>
-            <div class="st"><span>VALID UNTIL</span><b>${esc(u.expiry)}</b></div>
+            <div class="st"><span>USER LIMIT</span><b>${u.ip_limit > 0 ? u.ip_limit + ' Users' : 'Unlimited'}</b></div>
+            <div class="st" title="${onlineCnt} Active Users"><span>LIVE USERS</span><b>${onlineCnt}</b></div>
+            <div class="st"><span>LIVE SPEED</span><b>${fmtSpeed(!isDis && onlineCnt > 0 ? u.bps : 0)}</b></div>
           </div>
           ${isViewer ? '' : `
           <div class="acc-act">
@@ -3813,6 +3902,7 @@
         </article>`;
       }).join('')}</div>` : `<div class="mod empty">${ic('zivpn')}<p>No ZiVPN UDP users yet. Click <b>Create ZiVPN User</b> to add one.</p></div>`;
 
+      $$('[data-zpass]', host).forEach(el => { el.onclick = () => copyText(el.dataset.zpass, 'Password copied'); });
       if (!isViewer) {
         $$('[data-zticket]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.id === b.dataset.zticket); if (u) showZivpnTicket(u, ziv); }; });
         $$('[data-zsub]', host).forEach(b => { b.onclick = () => { const u = items.find(x => x.id === b.dataset.zsub); if (u) showSubSheet(u, 'ZIVPN'); }; });
@@ -3860,8 +3950,11 @@
     if (isSuper && $('#btnZivCfg')) {
       $('#btnZivCfg').onclick = () => openZivpnSettings(ziv, cfg, refreshZivpn);
     }
-    if (!isViewer && $('#btnZivAdd')) {
-      $('#btnZivAdd').onclick = () => openZivpnForm(null, refreshZivpn);
+    if (!isViewer) {
+      if ($('#btnZivLiveIps')) $('#btnZivLiveIps').onclick = () => openSheet('Live Connected ZiVPN IPs', 'REAL-IP GEO CORRELATOR · LIVE', `<div id="zivLiveSheetBody">${zivSheetHtml(getLiveIpGroups())}</div>`);
+      if ($('#btnZivLiveUsers')) $('#btnZivLiveUsers').onclick = () => openSheet('Live Connected ZiVPN Users', 'REAL-TIME ACTIVE SESSIONS · LIVE', `<div id="zivUsersSheetBody">${zivUsersSheetHtml(getLiveUsersList())}</div>`);
+      if ($('#btnZivTrial')) $('#btnZivTrial').onclick = () => openTrialForm('zivpn', 'zivpn', renderZivpn);
+      if ($('#btnZivAdd')) $('#btnZivAdd').onclick = () => openZivpnForm(null, refreshZivpn);
     }
     if ($('#zivSearch')) {
       $('#zivSearch').oninput = (e) => { STATE.searchZivpn = e.target.value; paintZivCards(); };

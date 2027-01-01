@@ -228,7 +228,13 @@ def build_zivpn_card_html(item: dict, cfg: dict) -> str:
     port = item.get("port") or zcfg.get("port") or 5667
     hop = item.get("hop_range") or f"{zcfg.get('hop_start', 6000)}-{zcfg.get('hop_end', 19999)}"
     obfs = item.get("obfs") or zcfg.get("obfs") or "zivpn"
-    st = "🔴 DISABLED" if item.get("status") == "disabled" else "🟢 ACTIVE"
+    gb = f"{item['gb_limit']} GB" if float(item.get("gb_limit") or 0) > 0 else "Unlimited"
+    used = fmt_bytes(item.get("used_bytes", 0))
+    ip_lim = int(item.get("ip_limit") or 0)
+    ip_lbl = f"{ip_lim} Users" if ip_lim > 0 else "Unlimited"
+    online_n = int(item.get("online") or 0)
+    spd = fmt_rate(item.get("bps", 0))
+    st = "🔴 DISABLED" if item.get("status") == "disabled" else f"🟢 ACTIVE ({online_n} live)"
     surl = sub_link(item, cfg)
     sub_line = f"\n🌐 <b>Client Portal:</b> {html.escape(surl)}" if surl else ""
     ticket = (
@@ -236,6 +242,8 @@ def build_zivpn_card_html(item: dict, cfg: dict) -> str:
         f"UDP Port  : {port} (Hop {hop})\n"
         f"OBFS Pass : {obfs}\n"
         f"Password  : {item['password']}\n"
+        f"Quota     : {used} / {gb}\n"
+        f"Devices   : {ip_lbl}\n"
         f"Expiry    : {item['expiry']}"
     )
     return (
@@ -246,7 +254,8 @@ def build_zivpn_card_html(item: dict, cfg: dict) -> str:
         f"🔌 <b>UDP Port:</b> <code>{port}</code> (Hop <code>{html.escape(str(hop))}</code>)\n"
         f"🛡 <b>OBFS:</b> <code>{html.escape(str(obfs))}</code>\n"
         f"🔑 <b>Password:</b> <code>{html.escape(item['password'])}</code>\n"
-        f"📅 <b>Expires:</b> <code>{html.escape(item['expiry'])}</code>{sub_line}\n"
+        f"📊 <b>Quota:</b> {used} / {gb} · ⚡ {spd}\n"
+        f"📱 <b>Limit:</b> {ip_lbl} · 📅 <b>Expires:</b> <code>{html.escape(item['expiry'])}</code>{sub_line}\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"<pre>{html.escape(ticket)}</pre>"
     )
@@ -637,10 +646,13 @@ async def render_zivpn_detail(chat_id: int, zid: str) -> tuple[str, dict]:
         "inline_keyboard": [
             [
                 {"text": "🔄 Renew +30d", "callback_data": f"za:rnw:{ref}"},
-                {"text": "▶ Enable" if is_dis else "⏸ Disable", "callback_data": f"za:tog:{ref}"},
+                {"text": "♻️ Reset Data", "callback_data": f"za:rst:{ref}"},
             ],
             [
+                {"text": "▶ Enable" if is_dis else "⏸ Disable", "callback_data": f"za:tog:{ref}"},
                 {"text": "🗑 Delete", "callback_data": f"za:askdel:{ref}"},
+            ],
+            [
                 {"text": "⬅ ZiVPN UDP", "callback_data": "m:zivpn:0"},
             ],
         ]
@@ -922,12 +934,14 @@ async def finish_xray_create(client: httpx.AsyncClient, token: str, chat_id: int
     await send_msg(client, token, chat_id, build_xray_card_html(res["item"], res["cfg"]), kb)
 
 
-async def finish_zivpn_create(client: httpx.AsyncClient, token: str, chat_id: int, data: dict, days: int, trial_m: int = 0) -> None:
+async def finish_zivpn_create(client: httpx.AsyncClient, token: str, chat_id: int, data: dict, days: int, gb: float = 0.0, ip_lim: int = 2, trial_m: int = 0) -> None:
     res = await ctl([
         "zivpn-add",
         "--username", data["username"],
         "--password", data.get("password", ""),
         "--days", str(days),
+        "--gb-limit", str(gb),
+        "--ip-limit", str(ip_lim),
         "--trial-minutes", str(trial_m),
     ])
     kb = {"inline_keyboard": [[{"text": "🌐 Open ZiVPN Hub", "callback_data": "m:zivpn:0"}, {"text": "🏠 Menu", "callback_data": "m:home"}]]}
@@ -1005,11 +1019,13 @@ def zivpn_days_kb() -> dict:
     return {
         "inline_keyboard": [
             [
-                {"text": "📅 7 Days", "callback_data": "wp:zivpn:7"},
-                {"text": "📅 30 Days", "callback_data": "wp:zivpn:30"},
-                {"text": "📅 60 Days", "callback_data": "wp:zivpn:60"},
+                {"text": "📦 30d · ∞ GB · 2 IP", "callback_data": "wp:zivpn:30:0:2"},
+                {"text": "📦 30d · 50GB · 2 IP", "callback_data": "wp:zivpn:30:50:2"},
             ],
-            [{"text": "⏱ 1h Trial", "callback_data": "wp:zivpn:1:60"}],
+            [
+                {"text": "📦 30d · 100GB · 3 IP", "callback_data": "wp:zivpn:30:100:3"},
+                {"text": "⏱ 1h Trial", "callback_data": "wp:zivpn:1:0:2:60"},
+            ],
             [{"text": "❌ Cancel", "callback_data": "m:zivpn:0"}],
         ]
     }
@@ -1128,12 +1144,15 @@ async def handle_wizard_input(client: httpx.AsyncClient, token: str, chat_id: in
         if step == "ziv_pass":
             data["password"] = text.strip()
             wiz["step"] = "ziv_days"
-            await send_msg(client, token, chat_id, "📅 Choose expiry days OR type a number (example: <code>30</code>):", zivpn_days_kb())
+            await send_msg(client, token, chat_id, "📅 Choose plan OR type <code>Days GB IPs</code> (example: <code>30 50 2</code> or <code>30</code>):", zivpn_days_kb())
             return True
         if step == "ziv_days":
-            days = max(1, int(text.strip().split()[0]))
+            parts = text.split()
+            days = max(1, int(parts[0])) if len(parts) >= 1 else 30
+            gb = float(parts[1]) if len(parts) >= 2 else 0.0
+            ip_lim = int(parts[2]) if len(parts) >= 3 else 2
             WIZARDS.pop(chat_id, None)
-            await finish_zivpn_create(client, token, chat_id, data, days)
+            await finish_zivpn_create(client, token, chat_id, data, days, gb, ip_lim)
             return True
 
         if step == "mtp_user":
@@ -1444,8 +1463,14 @@ async def _handle_wizard_presets(client: httpx.AsyncClient, token: str, chat_id:
         WIZARDS.pop(chat_id, None)
         await answer_cb(client, token, cb_id, "Creating account...")
         days = int(parts[2])
-        tm = int(parts[3]) if len(parts) > 3 else 0
-        await finish_zivpn_create(client, token, chat_id, wdata, days, tm)
+        if len(parts) >= 5:
+            gb = float(parts[3])
+            ipl = int(parts[4])
+            tm = int(parts[5]) if len(parts) > 5 else 0
+            await finish_zivpn_create(client, token, chat_id, wdata, days, gb, ipl, tm)
+        else:
+            tm = int(parts[3]) if len(parts) > 3 else 0
+            await finish_zivpn_create(client, token, chat_id, wdata, days, 0.0, 2, tm)
     elif kind == "mtp":
         WIZARDS.pop(chat_id, None)
         await answer_cb(client, token, cb_id, "Creating account...")
@@ -1743,6 +1768,10 @@ async def handle_callback(client: httpx.AsyncClient, token: str, chat_id: int, m
             if act == "rnw":
                 await ctl(["zivpn-edit", "--id", target_id, "--json", json.dumps({"days": 30, "status": "active"})])
                 await answer_cb(client, token, cb_id, "Renewed +30d")
+                txt, kb = await render_zivpn_detail(chat_id, target_id)
+            elif act == "rst":
+                await ctl(["zivpn-edit", "--id", target_id, "--json", json.dumps({"reset_quota": True})])
+                await answer_cb(client, token, cb_id, "Data quota reset")
                 txt, kb = await render_zivpn_detail(chat_id, target_id)
             elif act == "tog":
                 cur = next((z for z in (await ctl(["zivpn-list"]))["items"] if z["id"] == target_id), None)

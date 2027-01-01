@@ -203,6 +203,12 @@ deploy_project_files() {
   chmod 0755 "${INSTALL_DIR}/cli/menu.sh" "${INSTALL_DIR}/install.sh"
 
   cp -f "${stage}/panel/static/"* "${INSTALL_DIR}/panel/static/"
+  if [[ -x "${stage}/bin/zivpn" || -f "${stage}/bin/zivpn" ]]; then
+    mkdir -p /usr/local/bin
+    cp -f "${stage}/bin/zivpn" "/usr/local/bin/zivpn.new"
+    chmod 0755 "/usr/local/bin/zivpn.new"
+    mv -f "/usr/local/bin/zivpn.new" "/usr/local/bin/zivpn"
+  fi
   for unit in alyan-wsd alyan-guard alyan-panel alyan-bot alyan-mtproto alyan-zivpn; do
     cp -f "${stage}/services/systemd/${unit}.service" "/etc/systemd/system/${unit}.service"
   done

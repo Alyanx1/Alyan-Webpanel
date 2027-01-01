@@ -8,6 +8,7 @@ Continuously monitors SSH/Dropbear/WS-Proxy (/alyan):
   4. Writes /run/alyan-live.json every 0.5s for ultra-fast Webpanel sync.
 """
 import datetime as dt
+import hmac
 import ipaddress
 import json
 import os
@@ -16,8 +17,11 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
+import urllib.parse
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 _core_dir = Path(__file__).resolve().parents[2] / "core"
@@ -33,6 +37,17 @@ DB_PATH = Path("/var/lib/alyan/alyan.db")
 WSD_STATE = Path("/run/alyan-wsd-sessions.json")
 HAPROXY_SOCK = Path("/run/haproxy/admin.sock")
 LIVE_OUT = Path("/run/alyan-live.json")
+ZIVPN_SECRET_FILE = Path("/etc/zivpn/.api_secret")
+ZIVPN_AUTH_CACHE_FILE = Path("/run/alyan-zivpn-auth.json")
+ZIVPN_TS_PORT = 5668
+ZIVPN_AUTH_PORT = 5669
+ZIVPN_LOCK = threading.Lock()
+ZIVPN_AUTH_STATE: dict = {"mtime": 0, "secret": "", "users": {}}
+ZIVPN_CLIENT_IPS: dict[str, dict[str, float]] = {}
+ZIVPN_ONLINE_MAP: dict[str, int] = {}
+ZIVPN_BPS_MAP: dict[str, int] = {}
+ZIVPN_LAST_ONLINE: dict[str, int] = {}
+ZIVPN_LAST_POLL_MONO: float = 0.0
 
 MANAGED_SERVICES = [
     ("haproxy",     "HAProxy Flame Router", "Public 80 / 443 Multiplexer"),
@@ -1077,58 +1092,131 @@ def enforce_cycle():
                 conn.commit()
                 subprocess.run(["/usr/local/bin/alyan-ctl", "--actor", "cli", "mtproto-sync"], stderr=subprocess.DEVNULL)
 
-        # 4. Scan ZiVPN UDP Accounts (Expiry & Trial Enforcement + Live UDP Peers)
+        # 4. Scan ZiVPN UDP Accounts (Hysteria2 TrafficStats, Quota, Device Limit & Live IPs)
         ziv_cfg = {}
         try:
             ziv_cfg = json.loads(settings_rows.get("zivpn_json", "{}") or "{}")
         except Exception:
             ziv_cfg = {}
         ziv_enabled = bool(ziv_cfg.get("enabled", False))
-        ziv_port = int(ziv_cfg.get("port") or 5667)
         ziv_resync_needed = False
+        ziv_kick_ids: list[str] = []
         ziv_online_cnt = 0
+        ziv_live: dict[str, dict] = {}
         ziv_rows = conn.execute("SELECT * FROM zivpn_users").fetchall() if conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='zivpn_users'"
         ).fetchone() else []
+
+        now_wall_z = int(time.time())
+        ziv_traffic: dict[str, dict] = {}
+        now_mono_z = time.monotonic()
+        global ZIVPN_LAST_POLL_MONO
+        if ziv_enabled and (CYCLE_TICK == 1 or (now_mono_z - ZIVPN_LAST_POLL_MONO) >= 0.9):
+            dt_z = max(0.5, now_mono_z - ZIVPN_LAST_POLL_MONO) if ZIVPN_LAST_POLL_MONO > 0 else 1.0
+            ZIVPN_LAST_POLL_MONO = now_mono_z
+            z_sec = _read_zivpn_secret()
+            if z_sec:
+                tr_data = _zivpn_ts_get(f"http://127.0.0.1:{ZIVPN_TS_PORT}/traffic?clear=1", z_sec)
+                on_data = _zivpn_ts_get(f"http://127.0.0.1:{ZIVPN_TS_PORT}/online", z_sec)
+                if isinstance(tr_data, dict):
+                    ziv_traffic = tr_data
+                    with ZIVPN_LOCK:
+                        for k_id in list(ZIVPN_BPS_MAP.keys()):
+                            if k_id not in ziv_traffic:
+                                ZIVPN_BPS_MAP[k_id] = 0
+                        for k_id, st in ziv_traffic.items():
+                            if isinstance(st, dict):
+                                dbytes = max(0, int(st.get("tx", 0) or 0)) + max(0, int(st.get("rx", 0) or 0))
+                                ZIVPN_BPS_MAP[k_id] = int(round(dbytes / dt_z))
+                                if dbytes > 0:
+                                    ZIVPN_LAST_ONLINE[k_id] = now_wall_z
+                if isinstance(on_data, dict):
+                    with ZIVPN_LOCK:
+                        ZIVPN_ONLINE_MAP.clear()
+                        for k_id, cnt in on_data.items():
+                            c_int = max(0, int(cnt or 0))
+                            if c_int > 0:
+                                ZIVPN_ONLINE_MAP[k_id] = c_int
+                                ZIVPN_LAST_ONLINE[k_id] = now_wall_z
+
         if ziv_rows:
-            now_wall_z = int(time.time())
             for zr in ziv_rows:
                 zid = zr["id"]
                 zuname = zr["username"]
-                z_trial_exp = int(zr["trial_exp"] or 0) if "trial_exp" in zr.keys() else 0
+                zkeys = zr.keys()
+                z_trial_exp = int(zr["trial_exp"] or 0) if "trial_exp" in zkeys else 0
                 if z_trial_exp > 0 and now_wall_z >= z_trial_exp:
                     conn.execute("DELETE FROM zivpn_users WHERE id = ?", (zid,))
                     conn.execute(
                         "INSERT INTO audit_log (created_at, actor, action, detail, ip) VALUES (?, 'alyan-guard', 'zivpn_trial_del', ?, 'local')",
                         (dt.datetime.now().strftime("%H:%M:%S"), f"Trial ZiVPN `{zuname}` expired & auto-deleted"),
                     )
+                    ziv_kick_ids.append(zid)
                     ziv_resync_needed = True
                     continue
+
+                tr_entry = ziv_traffic.get(zid)
+                delta_b = 0
+                if isinstance(tr_entry, dict):
+                    delta_b = max(0, int(tr_entry.get("tx", 0) or 0)) + max(0, int(tr_entry.get("rx", 0) or 0))
+                cur_used = (int(zr["used_bytes"] or 0) if "used_bytes" in zkeys else 0) + delta_b
+                db_lo = int(zr["last_online"] or 0) if "last_online" in zkeys else 0
+                with ZIVPN_LOCK:
+                    z_online = int(ZIVPN_ONLINE_MAP.get(zid, 0)) if ziv_enabled else 0
+                    z_bps = int(ZIVPN_BPS_MAP.get(zid, 0)) if ziv_enabled else 0
+                    mem_lo = int(ZIVPN_LAST_ONLINE.get(zid, 0))
+                    if z_online == 0:
+                        ZIVPN_CLIENT_IPS.pop(zid, None)
+                        z_ips = []
+                    else:
+                        ip_map = ZIVPN_CLIENT_IPS.get(zid, {})
+                        ip_map = {ip_k: ts_v for ip_k, ts_v in ip_map.items() if (now_wall_z - ts_v) < 1800}
+                        ZIVPN_CLIENT_IPS[zid] = ip_map
+                        z_ips = sorted(ip_map.keys())
+                new_lo = now_wall_z if (z_online > 0 or delta_b > 0) else max(db_lo, mem_lo)
+                if delta_b > 0 or (new_lo > db_lo and (new_lo - db_lo) >= 15):
+                    conn.execute(
+                        "UPDATE zivpn_users SET used_bytes = ?, last_online = ? WHERE id = ?",
+                        (cur_used, new_lo, zid),
+                    )
+                    if delta_b > 0:
+                        ziv_resync_needed = True
+
                 if zr["status"] != "active":
+                    if z_online > 0:
+                        ziv_kick_ids.append(zid)
                     continue
+
+                gb_lim = float(zr["gb_limit"] or 0) if "gb_limit" in zkeys else 0.0
+                z_reason = ""
                 if zr["expiry"] and zr["expiry"] < today:
                     z_reason = f"ZiVPN user `{zuname}` expired ({zr['expiry']})"
+                elif gb_lim > 0 and cur_used >= int(gb_lim * 1073741824):
+                    z_reason = f"ZiVPN user `{zuname}` reached {gb_lim} GB quota"
+
+                if z_reason:
                     conn.execute("UPDATE zivpn_users SET status = 'disabled' WHERE id = ?", (zid,))
                     conn.execute(
                         "INSERT INTO audit_log (created_at, actor, action, detail, ip) VALUES (?, 'alyan-guard', 'zivpn_disable', ?, 'local')",
                         (dt.datetime.now().strftime("%H:%M:%S"), z_reason),
                     )
+                    ziv_kick_ids.append(zid)
                     ziv_resync_needed = True
                     send_telegram_alert(bot_cfg, z_reason)
+                else:
+                    ziv_online_cnt += z_online
+                    ziv_live[zid] = {
+                        "online": z_online,
+                        "ips": z_ips,
+                        "bps": z_bps,
+                        "last_online": new_lo,
+                    }
 
+            if ziv_kick_ids:
+                _zivpn_kick(ziv_kick_ids)
             if ziv_resync_needed:
                 conn.commit()
-                subprocess.run(["/usr/local/bin/alyan-ctl", "--actor", "cli", "zivpn-sync"], stderr=subprocess.DEVNULL)
-
-            if ziv_enabled:
-                try:
-                    ss_out = subprocess.check_output(
-                        ["ss", "-H", "-un", "state", "established", f"sport = :{ziv_port}"],
-                        text=True, stderr=subprocess.DEVNULL, timeout=2,
-                    )
-                    ziv_online_cnt = len([ln for ln in ss_out.splitlines() if ln.strip()])
-                except Exception:
-                    ziv_online_cnt = 0
+                _refresh_zivpn_auth_file(conn)
 
         conn.commit()
         if ssh_qos_resync or CYCLE_TICK == 1 or (CYCLE_TICK % 20 == 0):
@@ -1193,6 +1281,7 @@ def enforce_cycle():
         "ssh_live": ssh_live,
         "xray_live": xray_live,
         "mtproto_live": mtp_live,
+        "zivpn_live": ziv_live,
         "zivpn_online": ziv_online_cnt,
     }
     tmp = LIVE_OUT.with_suffix(".tmp")
@@ -1201,7 +1290,203 @@ def enforce_cycle():
     tmp.replace(LIVE_OUT)
 
 
+def _read_zivpn_secret() -> str:
+    try:
+        if ZIVPN_SECRET_FILE.exists():
+            return ZIVPN_SECRET_FILE.read_text(encoding="utf-8", errors="ignore").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _zivpn_ts_get(url: str, secret: str) -> dict | None:
+    try:
+        req = urllib.request.Request(url, headers={"Authorization": secret})
+        with urllib.request.urlopen(req, timeout=0.7) as r:
+            return json.loads(r.read().decode("utf-8", "ignore"))
+    except Exception:
+        return None
+
+
+def _zivpn_kick(ziv_ids: list[str]) -> None:
+    sec = _read_zivpn_secret()
+    if not sec or not ziv_ids:
+        return
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{ZIVPN_TS_PORT}/kick",
+            data=json.dumps(ziv_ids).encode("utf-8"),
+            headers={"Authorization": sec, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=0.8):
+            pass
+    except Exception:
+        pass
+
+
+def _refresh_zivpn_auth_file(conn: sqlite3.Connection) -> None:
+    try:
+        sec = _read_zivpn_secret()
+        today_s = dt.date.today().isoformat()
+        now_ts = int(time.time())
+        rows = conn.execute("SELECT * FROM zivpn_users WHERE status = 'active' ORDER BY rowid ASC").fetchall()
+        users: dict[str, dict] = {}
+        for r in rows:
+            exp = str(r["expiry"] or "")
+            t_exp = int(r["trial_exp"] or 0) if "trial_exp" in r.keys() else 0
+            if exp and exp < today_s:
+                continue
+            if t_exp > 0 and now_ts >= t_exp:
+                continue
+            used_b = int(r["used_bytes"] or 0) if "used_bytes" in r.keys() else 0
+            gb_lim = float(r["gb_limit"] or 0) if "gb_limit" in r.keys() else 0.0
+            ip_lim = int(r["ip_limit"] or 0) if "ip_limit" in r.keys() else 0
+            if gb_lim > 0 and used_b >= int(gb_lim * 1073741824):
+                continue
+            pw = str(r["password"] or "")
+            if pw:
+                users[pw] = {
+                    "id": r["id"],
+                    "username": r["username"],
+                    "ip_limit": ip_lim,
+                    "gb_limit": gb_lim,
+                    "used_bytes": used_b,
+                    "expiry": exp,
+                    "trial_exp": t_exp,
+                }
+        payload = {"secret": sec, "ts_port": ZIVPN_TS_PORT, "users": users, "updated_at": now_ts}
+        tmp = ZIVPN_AUTH_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(ZIVPN_AUTH_CACHE_FILE)
+        with ZIVPN_LOCK:
+            ZIVPN_AUTH_STATE["mtime"] = ZIVPN_AUTH_CACHE_FILE.stat().st_mtime_ns
+            ZIVPN_AUTH_STATE["secret"] = sec
+            ZIVPN_AUTH_STATE["users"] = users
+    except Exception:
+        pass
+
+
+def _load_zivpn_auth_state() -> tuple[str, dict]:
+    try:
+        if ZIVPN_AUTH_CACHE_FILE.exists():
+            mt = ZIVPN_AUTH_CACHE_FILE.stat().st_mtime_ns
+            with ZIVPN_LOCK:
+                if ZIVPN_AUTH_STATE["mtime"] == mt and ZIVPN_AUTH_STATE["users"]:
+                    return ZIVPN_AUTH_STATE["secret"], ZIVPN_AUTH_STATE["users"]
+            data = json.loads(ZIVPN_AUTH_CACHE_FILE.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict):
+                sec = str(data.get("secret") or _read_zivpn_secret())
+                usrs = data.get("users") if isinstance(data.get("users"), dict) else {}
+                with ZIVPN_LOCK:
+                    ZIVPN_AUTH_STATE["mtime"] = mt
+                    ZIVPN_AUTH_STATE["secret"] = sec
+                    ZIVPN_AUTH_STATE["users"] = usrs
+                return sec, usrs
+    except Exception:
+        pass
+    # Fallback read from SQLite if cache file hasn't been created yet
+    try:
+        c = get_db()
+        try:
+            _refresh_zivpn_auth_file(c)
+        finally:
+            c.close()
+        with ZIVPN_LOCK:
+            return ZIVPN_AUTH_STATE["secret"], ZIVPN_AUTH_STATE["users"]
+    except Exception:
+        return _read_zivpn_secret(), {}
+
+
+class _ZiVPNAuthHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path != "/auth":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        qs = urllib.parse.parse_qs(parsed.query)
+        req_sec = (qs.get("secret") or [""])[0]
+        sec, users = _load_zivpn_auth_state()
+        if sec and (not req_sec or not hmac.compare_digest(req_sec, sec)):
+            body = b'{"ok":false}'
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        ln = int(self.headers.get("Content-Length") or 0)
+        raw_b = self.rfile.read(min(ln, 8192)) if ln > 0 else b"{}"
+        try:
+            req_j = json.loads(raw_b.decode("utf-8", "ignore"))
+        except Exception:
+            req_j = {}
+
+        pw = str(req_j.get("auth") or "")
+        addr = str(req_j.get("addr") or "")
+        cip = clean_public_ip(addr) or (addr.rsplit(":", 1)[0].strip("[]") if ":" in addr else addr)
+        row = users.get(pw)
+        now_ts = int(time.time())
+        today_s = dt.date.today().isoformat()
+        allowed = False
+        ziv_id = ""
+        if isinstance(row, dict):
+            exp = str(row.get("expiry") or "")
+            t_exp = int(row.get("trial_exp") or 0)
+            gb_lim = float(row.get("gb_limit") or 0)
+            used_b = int(row.get("used_bytes") or 0)
+            if (not exp or exp >= today_s) and (t_exp == 0 or now_ts < t_exp):
+                if gb_lim <= 0 or used_b < int(gb_lim * 1073741824):
+                    ziv_id = str(row.get("id") or "")
+                    ip_lim = int(row.get("ip_limit") or 0)
+                    with ZIVPN_LOCK:
+                        active_map = ZIVPN_CLIENT_IPS.setdefault(ziv_id, {})
+                        active_map = {k: v for k, v in active_map.items() if (now_ts - v) < 600}
+                        ZIVPN_CLIENT_IPS[ziv_id] = active_map
+                        online_now = int(ZIVPN_ONLINE_MAP.get(ziv_id, 0))
+                        other_ips = {k for k in active_map if k != cip}
+                        if ip_lim > 0 and online_now > 0 and cip and (cip not in active_map) and len(other_ips) >= ip_lim:
+                            allowed = False
+                        else:
+                            allowed = True
+                            if cip:
+                                active_map[cip] = float(now_ts)
+                            ZIVPN_LAST_ONLINE[ziv_id] = now_ts
+
+        if allowed and ziv_id:
+            resp_b = json.dumps({"ok": True, "id": ziv_id}).encode("utf-8")
+            self.send_response(200)
+        else:
+            resp_b = b'{"ok":false}'
+            self.send_response(403)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(resp_b)))
+        self.end_headers()
+        self.wfile.write(resp_b)
+
+    def log_message(self, *args):
+        return
+
+
+def _start_zivpn_auth_server():
+    class _ReuseHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = _ReuseHTTPServer(("127.0.0.1", ZIVPN_AUTH_PORT), _ZiVPNAuthHandler)
+    t = threading.Thread(target=srv.serve_forever, name="zivpn-auth-http", daemon=True)
+    t.start()
+    return srv
+
+
 def main():
+    _start_zivpn_auth_server()
     last_lic_check = time.monotonic()
     last_local_check = time.monotonic()
     while True:
