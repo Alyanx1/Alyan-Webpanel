@@ -47,7 +47,9 @@ SUB_CACHE_TTL = 2.0
 SUB_MISS_FAILURES: dict[str, list[float]] = {}
 SUB_CHAT_POSTS: dict[str, list[float]] = {}
 SUB_TOKEN_RE = re.compile(r"^[A-Za-z0-9]{8,40}$")
-THREAD_ID_RE = re.compile(r"^(ssh:[A-Za-z0-9_-]{1,31}|xray:[A-Za-z0-9-]{8,64})$")
+THREAD_ID_RE = re.compile(
+    r"^(ssh:[A-Za-z0-9_-]{1,31}|xray:[A-Za-z0-9-]{8,64}|mtproto:[A-Za-z0-9_-]{4,40}|zivpn:[A-Za-z0-9_-]{4,40})$"
+)
 ISP_CACHE: dict[str, str] = {}
 ISP_INFLIGHT: set[str] = set()
 ISP_MAX_CACHE = 4096
