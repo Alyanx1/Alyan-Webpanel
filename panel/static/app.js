@@ -1075,7 +1075,7 @@
   /* ─── UI Shell & Helpers ─── */
   const STATE = {
     bay: 'core', me: null, cfg: null, searchSsh: '', searchXray: '', searchMtp: '', searchZivpn: '', searchAudit: '',
-    xrayProto: 'vless', timer: null, navToken: 0, navAbort: null,
+    xrayProto: 'vless', ipGeoFilter: {}, timer: null, navToken: 0, navAbort: null,
     isAlive: (tok, bay) => tok === STATE.navToken && bay === STATE.bay
   };
 
@@ -1096,6 +1096,18 @@
     sh.innerHTML = `<div class="sheet-h"><div><small>${esc(subtitle || 'ALYAN COMMAND')}</small><h3>${esc(title)}</h3></div><button class="icon-btn sm" id="sheetClose" type="button">${ic('x')}</button></div><div class="sheet-body">${bodyHtml}</div>`;
     wrap.hidden = false;
     $('#sheetClose', sh).onclick = closeSheet;
+    sh.onclick = (e) => {
+      const fbtn = e.target.closest('.ip-geo-fbtn[data-gk][data-cc]');
+      if (!fbtn || fbtn.classList.contains('static')) return;
+      const gk = fbtn.dataset.gk, cc = fbtn.dataset.cc;
+      STATE.ipGeoFilter[gk] = cc;
+      const grp = fbtn.closest('.ip-geo-group');
+      if (!grp) return;
+      $$('.ip-geo-fbtn', grp).forEach(b => b.classList.toggle('on', b.dataset.cc === cc));
+      $$('.ip-geo-chip', grp).forEach(el => { el.hidden = (cc !== 'ALL' && el.dataset.cc !== cc); });
+      const liveBody = grp.closest('#sshLiveSheetBody, #xrayLiveSheetBody');
+      if (liveBody) liveBody._lastHtmlKey = null;
+    };
     wrap.onclick = (e) => { if (e.target === wrap) closeSheet(); };
   }
   function closeSheet() { $('#sheetWrap').hidden = true; $('#sheet').innerHTML = ''; }
@@ -1117,26 +1129,57 @@
     return true;
   }
 
+  function geoKeyOf(g) {
+    return `${g.proto || 'ssh'}:${g.user}`;
+  }
+
+  function itemCountryMeta(r) {
+    const flag = (r.geo && r.geo.flag) ? r.geo.flag : '🌐';
+    const country = (r.geo && r.geo.country) ? r.geo.country : (r.isp || 'Resolving…');
+    const cc = (r.geo && r.geo.cc) ? r.geo.cc : country;
+    return { flag, country, cc };
+  }
+
   function liveIpGroupsKey(groups) {
-    return groups.map(g => `${g.user}|${g.proto || ''}|${g.items.map(r => `${r.ip}:${r.geo && r.geo.cc || ''}:${r.geo && r.geo.country || ''}`).join(',')}`).join(';');
+    return groups.map(g => {
+      const sel = (STATE.ipGeoFilter && STATE.ipGeoFilter[geoKeyOf(g)]) || 'ALL';
+      return `${g.user}|${g.proto || ''}|${sel}|${g.items.map(r => `${r.ip}:${r.geo && r.geo.cc || ''}:${r.geo && r.geo.country || ''}`).join(',')}`;
+    }).join(';');
   }
 
   function connectedIpsSheetHtml(groups, emptyMsg) {
     if (!groups.length) return `<div class="empty"><p>${esc(emptyMsg)}</p></div>`;
-    return `<div class="ip-geo-groups">${groups.map(g => `
+    return `<div class="ip-geo-groups">${groups.map(g => {
+      const gk = geoKeyOf(g);
+      const ccMap = new Map();
+      const rows = g.items.map(r => {
+        const m = itemCountryMeta(r);
+        const prev = ccMap.get(m.cc);
+        if (prev) prev.count += 1;
+        else ccMap.set(m.cc, { cc: m.cc, flag: m.flag, country: m.country, count: 1 });
+        return { ip: r.ip, ...m };
+      });
+      const countries = Array.from(ccMap.values()).sort((a, b) => (b.count - a.count) || a.country.localeCompare(b.country));
+      let activeCc = (STATE.ipGeoFilter && STATE.ipGeoFilter[gk]) || 'ALL';
+      if (activeCc !== 'ALL' && !ccMap.has(activeCc)) {
+        activeCc = 'ALL';
+        if (STATE.ipGeoFilter) STATE.ipGeoFilter[gk] = 'ALL';
+      }
+      const filterHtml = countries.length > 1
+        ? `<button type="button" class="ip-geo-fbtn ${activeCc === 'ALL' ? 'on' : ''}" data-gk="${esc(gk)}" data-cc="ALL">All (${rows.length})</button>${countries.map(c => `<button type="button" class="ip-geo-fbtn ${activeCc === c.cc ? 'on' : ''}" data-gk="${esc(gk)}" data-cc="${esc(c.cc)}">${esc(c.flag)} ${esc(c.country)} (${c.count})</button>`).join('')}`
+        : countries.map(c => `<span class="ip-geo-fbtn static on">${esc(c.flag)} ${esc(c.country)} (${c.count})</span>`).join('');
+      return `
       <div class="ip-geo-group">
         <div class="ip-geo-head">
           <div class="ip-geo-user">
             <b>${esc(g.user)}</b>${g.proto ? `<span class="ip-geo-proto">${esc(g.proto)}</span>` : ''}
           </div>
-          <span class="ip-geo-cnt">${g.items.length} ${g.items.length === 1 ? 'IP' : 'IPs'}</span>
+          <span class="ip-geo-cnt">${rows.length} ${rows.length === 1 ? 'IP' : 'IPs'}</span>
         </div>
-        <div class="ip-geo-list">${g.items.map(r => {
-          const flag = (r.geo && r.geo.flag) ? r.geo.flag : '🌐';
-          const country = (r.geo && r.geo.country) ? r.geo.country : (r.isp || 'Resolving…');
-          return `<span class="ip-geo-pill"><span class="ip-flag">${esc(flag)}</span><span class="ip-addr">${esc(r.ip)}</span><span class="ip-sep">&middot;</span><span class="ip-country">${esc(country)}</span></span>`;
-        }).join('')}</div>
-      </div>`).join('')}</div>`;
+        <div class="ip-geo-filter">${filterHtml}</div>
+        <div class="ip-geo-wrap">${rows.map(r => `<span class="ip-geo-chip" data-cc="${esc(r.cc)}"${activeCc !== 'ALL' && activeCc !== r.cc ? ' hidden' : ''}><span class="ip-flag">${esc(r.flag)}</span><span class="ip-addr">${esc(r.ip)}</span><span class="ip-co">${esc(r.country)}</span></span>`).join('')}</div>
+      </div>`;
+    }).join('')}</div>`;
   }
   function bindSteppers(root) {
     $$('.stepper', root).forEach(st => {
