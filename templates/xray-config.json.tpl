@@ -17,7 +17,7 @@
         "statsUserUplink": true,
         "statsUserDownlink": true,
         "connIdle": 300,
-        "bufferSize": 512,
+        "bufferSize": 256,
         "uplinkOnly": 15,
         "downlinkOnly": 30,
         "handshake": 10
@@ -133,7 +133,13 @@
   "outbounds": [
     {
       "protocol": "freedom",
-      "tag": "direct"
+      "tag": "direct",
+      "streamSettings": {
+        "sockopt": {
+          "tcpNoDelay": true,
+          "tcpFastOpen": true
+        }
+      }
     },
     {
       "protocol": "blackhole",

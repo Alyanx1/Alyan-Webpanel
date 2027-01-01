@@ -295,11 +295,9 @@ install_zivpn_core() {
     chmod 600 "${zdir}/server.key" 2>/dev/null || true
   fi
   cat >/etc/sysctl.d/99-alyan-zivpn.conf <<'ZSYS'
-# Alyan ZiVPN UDP Kernel Buffer & Conntrack Tuning
+# Alyan ZiVPN UDP Kernel Buffer & Conntrack Tuning (low-bufferbloat defaults preserved)
 net.core.rmem_max = 33554432
 net.core.wmem_max = 33554432
-net.core.rmem_default = 4194304
-net.core.wmem_default = 4194304
 net.ipv4.udp_mem = 65536 131072 262144
 net.ipv4.udp_rmem_min = 16384
 net.ipv4.udp_wmem_min = 16384

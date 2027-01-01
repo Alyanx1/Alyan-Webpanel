@@ -27,8 +27,6 @@ defaults
     option  clitcpka
     option  srvtcpka
     option  abortonclose
-    option  tcp-smart-accept
-    option  tcp-smart-connect
     option  splice-auto
     timeout connect 5s
     timeout client  4h
@@ -42,7 +40,7 @@ defaults
 frontend fe_http_80
     bind *:80
     mode tcp
-    tcp-request inspect-delay 300ms
+    tcp-request inspect-delay 100ms
 
     acl is_raw_ssh    payload(0,4) -m bin 5353482d
     acl is_acme       req.payload(0,0) -m sub /.well-known/acme-challenge/
@@ -60,7 +58,7 @@ frontend fe_http_80
 frontend fe_edge_443
     bind *:443
     mode tcp
-    tcp-request inspect-delay 300ms
+    tcp-request inspect-delay 100ms
 
     acl is_raw_ssh  payload(0,4) -m bin 5353482d
     acl is_tls      req.ssl_hello_type 1
@@ -78,7 +76,7 @@ backend be_tls_loop
 frontend fe_tls_terminator
     bind 127.0.0.1:4443 accept-proxy ssl crt /etc/alyan/ssl/haproxy.pem alpn http/1.1
     mode tcp
-    tcp-request inspect-delay 300ms
+    tcp-request inspect-delay 100ms
 
     acl is_ssh_ssl    payload(0,4) -m bin 5353482d
     acl is_xray       req.payload(0,0) -m sub -i /alyan-vless /alyan-vmess /alyan-trojan /alyan-xhttp alyan-vless-grpc

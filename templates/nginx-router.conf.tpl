@@ -11,6 +11,8 @@ server {
     listen 127.0.0.1:8884 backlog=4096;
     server_name {{DOMAIN}} _;
 
+    tcp_nodelay on;
+    tcp_nopush off;
     access_log off;
     reset_timedout_connection on;
 
