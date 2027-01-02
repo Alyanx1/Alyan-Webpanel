@@ -1434,6 +1434,7 @@ def enforce_cycle():
                 conn.commit()
                 _refresh_zivpn_auth_file(conn)
 
+        conn.commit()
         rx_bps, tx_bps, rx_tot, tx_tot = read_net_rates(iface)
         vps_bw_sum = bw_guard.sync_vps_bandwidth(
             conn,

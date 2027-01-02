@@ -225,6 +225,8 @@ def sync_vps_bandwidth(
 ) -> dict:
     today = dt.date.today()
     now_ts = int(time.time())
+    if persist and not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     st = _normalize_state(_load_raw_state(conn), today)
     cyc_start, _, _ = cycle_window(today, st["reset_day"])
     expected_key = cyc_start.isoformat()
@@ -337,6 +339,8 @@ def update_vps_bw_settings(
     payload_bw: dict,
 ) -> tuple[dict, str]:
     today = dt.date.today()
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     st = _normalize_state(_load_raw_state(conn), today)
     if not st["initialized"]:
         sync_vps_bandwidth(conn, iface, rx_tot, tx_tot, enforce=False, force_save=True)

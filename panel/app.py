@@ -1320,6 +1320,18 @@ async def index_page():
     return FileResponse(STATIC_DIR / "index.html", headers=NO_CACHE_HEADERS)
 
 
+@app.get("/favicon.ico")
+async def favicon_svg():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+        '<rect width="64" height="64" rx="16" fill="#0d0a10"/>'
+        '<path fill="#ff5a00" d="M33 8c2 10-7 16-7 25 0 6 4 10 9 11-1-5 2-10 7-13 3 7 8 12 8 20'
+        ' 0 10-8 17-18 17S14 60 14 49c0-11 8-19 19-41z"/>'
+        '</svg>'
+    )
+    return Response(content=svg, media_type="image/svg+xml", headers=NO_CACHE_HEADERS)
+
+
 @app.get("/app.css")
 async def app_css():
     return FileResponse(STATIC_DIR / "app.css", media_type="text/css", headers=NO_CACHE_HEADERS)

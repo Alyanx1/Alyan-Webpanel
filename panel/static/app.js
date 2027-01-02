@@ -1029,6 +1029,14 @@
       rx_bps: rx * 1048576 / 8, tx_bps: tx * 1048576 / 8,
       rx_total: 148.6 * 1073741824, tx_total: 139.2 * 1073741824,
       ssh_total: DEMO.ssh.length, ssh_online: DEMO.ssh.reduce((a, u) => a + (u.status === 'disabled' ? 0 : u.online), 0),
+      xray_total: DEMO.xray.length, xray_online: 0, zivpn_total: 0, zivpn_online: 0,
+      vps_bw: {
+        limit_gb: 4000, mode: 'tx', reset_day: 1, days_left: 29,
+        cycle_rx: 168430000000, cycle_tx: 164720000000,
+        used_bytes: 164720000000, limit_bytes: 4000000000000, pct: 4.12,
+        all_rx: 1180000000000, all_tx: 1170000000000,
+        boot_rx: 25000000000, boot_tx: 24000000000, capped: false
+      },
       services: DEMO.services, cfg: DEMO.cfg, hist: DEMO.hist
     };
   }
@@ -1678,14 +1686,16 @@
             e.stopPropagation();
             const sid = btn.dataset.sid;
             const sact = btn.dataset.sact;
-            if (sact === 'logs') {
-              const r = await api(`/service/${sid}/logs`);
-              openSheet(`${sid} · Journal`, 'SYSTEMD LOGS', `<pre class="term">${esc(r.logs)}</pre>`);
-              return;
-            }
-            await api(`/service/${sid}/${sact}`, { method: 'POST' });
-            toast(`${sid}: ${sact} executed`);
-            draw();
+            try {
+              if (sact === 'logs') {
+                const r = await api(`/service/${sid}/logs`);
+                openSheet(`${sid} · Journal`, 'SYSTEMD LOGS', `<pre class="term">${esc(r.logs)}</pre>`);
+                return;
+              }
+              await api(`/service/${sid}/${sact}`, { method: 'POST' });
+              toast(`${sid}: ${sact} executed`);
+              draw();
+            } catch (err) { toast(err.message || 'Action failed', 'err'); }
           };
         });
         return;
@@ -2377,22 +2387,28 @@
       $$('[data-svctog]', svcHost).forEach(b => {
         b.onclick = async () => {
           const act = b.dataset.run === '1' ? 'stop' : 'start';
-          await api(`/service/${b.dataset.svctog}/${act}`, { method: 'POST' });
-          toast(`${b.dataset.svctog}: ${act}`);
-          drawEngine(true);
+          try {
+            await api(`/service/${b.dataset.svctog}/${act}`, { method: 'POST' });
+            toast(`${b.dataset.svctog}: ${act}`);
+            drawEngine(true);
+          } catch (err) { toast(err.message || 'Service action failed', 'err'); }
         };
       });
       $$('[data-svcrst]', svcHost).forEach(b => {
         b.onclick = async () => {
-          await api(`/service/${b.dataset.svcrst}/restart`, { method: 'POST' });
-          toast(`${b.dataset.svcrst}: restarted`);
-          drawEngine(true);
+          try {
+            await api(`/service/${b.dataset.svcrst}/restart`, { method: 'POST' });
+            toast(`${b.dataset.svcrst}: restarted`);
+            drawEngine(true);
+          } catch (err) { toast(err.message || 'Restart failed', 'err'); }
         };
       });
       $$('[data-svclog]', svcHost).forEach(b => {
         b.onclick = async () => {
-          const r = await api(`/service/${b.dataset.svclog}/logs`);
-          openSheet(`${b.dataset.svclog} · Logs`, 'JOURNAL STREAM', `<pre class="term">${esc(r.logs)}</pre>`);
+          try {
+            const r = await api(`/service/${b.dataset.svclog}/logs`);
+            openSheet(`${b.dataset.svclog} · Logs`, 'JOURNAL STREAM', `<pre class="term">${esc(r.logs)}</pre>`);
+          } catch (err) { toast(err.message || 'Failed to load logs', 'err'); }
         };
       });
     };
@@ -2759,10 +2775,11 @@
     if (!STATE.isAlive(tok, 'forge')) return;
     STATE.cfg = cfg; syncHud();
     const isViewer = STATE.me && STATE.me.role === 'viewer';
+    const isSuper = STATE.me && STATE.me.role === 'super';
     setBayHead(
       'SYSTEM CONFIGURATION',
       'Settings',
-      'Domain & SSL · Webpanel Port · Admin Security & Stack Repair · Telegram 2FA'
+      'Domain & SSL · Webpanel Port · Admin Security & Stack Repair · VPS Bandwidth · 2FA'
     );
 
     mountViewHtml(`
@@ -2772,11 +2789,11 @@
           <div class="mod-h"><h3>${ic('globe')} Domain, SSL &amp; Panel Port</h3><span class="pill lit">SSL valid · ${cfg.ssl_days}d</span></div>
           <form class="stack" id="domForm" autocomplete="off">
             <div class="row2">
-              <label class="field"><span>Custom Tunnel Domain</span><input name="domain" required value="${esc(cfg.domain)}" ${isViewer ? 'readonly disabled' : ''}/></label>
-              <label class="field"><span>Web Panel HTTPS Port</span><input name="panel_port" type="number" min="1024" max="65535" required value="${cfg.panel_port}" ${isViewer ? 'readonly disabled' : ''}/></label>
+              <label class="field"><span>Custom Tunnel Domain</span><input name="domain" required value="${esc(cfg.domain)}" ${!isSuper ? 'readonly disabled' : ''}/></label>
+              <label class="field"><span>Web Panel HTTPS Port</span><input name="panel_port" type="number" min="1024" max="65535" required value="${cfg.panel_port}" ${!isSuper ? 'readonly disabled' : ''}/></label>
             </div>
-            <p class="note">Changing domain automatically issues a fresh Let's Encrypt EC-256 certificate, rebuilds the HAProxy PEM bundle, and reloads Nginx without dropping active sessions.</p>
-            ${isViewer ? '' : `
+            <p class="note">${isSuper ? 'Changing domain automatically issues a fresh Let\'s Encrypt EC-256 certificate, rebuilds the HAProxy PEM bundle, and reloads Nginx without dropping active sessions.' : 'Global domain &amp; panel port can only be changed by a Super Admin.'}</p>
+            ${!isSuper ? '' : `
             <div class="chips">
               <button type="submit" class="btn btn-flame sm">${ic('check')}<span>Apply Domain &amp; Port</span></button>
               <button type="button" class="btn sm" id="btnRenewSsl">${ic('lock')}<span>Issue / Renew SSL</span></button>
@@ -2787,17 +2804,17 @@
         <!-- Admin Security & Stack Repair -->
         ${isViewer ? '' : `
         <section class="mod">
-          <div class="mod-h"><h3>${ic('key')} Admin Security &amp; Stack Repair</h3><span class="sub">Username, Password &amp; Stack Tune</span></div>
+          <div class="mod-h"><h3>${ic('key')} Admin Security${isSuper ? ' &amp; Stack Repair' : ''}</h3><span class="sub">${isSuper ? 'Username, Password &amp; Stack Tune' : 'Username &amp; Password'}</span></div>
           <form class="stack" id="pwForm" autocomplete="off">
             <label class="field"><span>Change Admin Username</span><input name="new_username" pattern="[A-Za-z0-9_-]{3,24}" value="${esc(STATE.me.username)}" placeholder="Enter username" autocomplete="off"/><small>a-z, A-Z, 0-9, _ - (3-24 chars)</small></label>
             <div class="row2">
               <label class="field"><span>New Password</span><input name="new_password" type="password" minlength="6" placeholder="Enter new password (blank = keep)" autocomplete="new-password"/></label>
               <label class="field"><span>Confirm Password</span><input name="confirm_password" type="password" minlength="6" placeholder="Confirm password" autocomplete="new-password"/></label>
             </div>
-            <p class="note">One-click Stack Repair re-applies unthrottled Kernel BBR + FQ pacing, clears any NIC traffic shapers, and syncs HAProxy, Nginx, OpenSSH &amp; Dropbear.</p>
+            ${isSuper ? '<p class="note">One-click Stack Repair re-applies unthrottled Kernel BBR + FQ pacing, clears any NIC traffic shapers, and syncs HAProxy, Nginx, OpenSSH &amp; Dropbear.</p>' : ''}
             <div class="chips">
               <button type="submit" class="btn btn-flame sm">${ic('lock')}<span>Save Credentials</span></button>
-              <button type="button" class="btn sm" id="btnFixStack">${ic('refresh')}<span>Fix &amp; Optimize Stack</span></button>
+              ${isSuper ? `<button type="button" class="btn sm" id="btnFixStack">${ic('refresh')}<span>Fix &amp; Optimize Stack</span></button>` : ''}
             </div>
           </form>
         </section>`}
@@ -2895,18 +2912,26 @@
       </div>`);
 
     if (!isViewer) {
-      $('#domForm').onsubmit = async (e) => {
-        e.preventDefault();
-        const fd = Object.fromEntries(new FormData(e.target).entries());
-        await api('/settings', { method: 'POST', body: { domain: fd.domain, panel_port: +fd.panel_port } });
-        toast('Domain & Panel port updated');
-        renderForge();
-      };
-      $('#btnRenewSsl').onclick = async () => {
-        await api('/settings', { method: 'POST', body: { ssl_renew: true } });
-        toast('SSL certificate renewed & HAProxy bundle synced');
-        renderForge();
-      };
+      if (isSuper && $('#domForm')) {
+        $('#domForm').onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = Object.fromEntries(new FormData(e.target).entries());
+          try {
+            await api('/settings', { method: 'POST', body: { domain: fd.domain, panel_port: +fd.panel_port } });
+            toast('Domain & Panel port updated');
+            renderForge();
+          } catch (err) { toast(err.message || 'Failed to update domain/port', 'err'); }
+        };
+      }
+      if (isSuper && $('#btnRenewSsl')) {
+        $('#btnRenewSsl').onclick = async () => {
+          try {
+            await api('/settings', { method: 'POST', body: { ssl_renew: true } });
+            toast('SSL certificate renewed & HAProxy bundle synced');
+            renderForge();
+          } catch (err) { toast(err.message || 'SSL renewal failed', 'err'); }
+        };
+      }
       $('#pwForm').onsubmit = async (e) => {
         e.preventDefault();
         const fd = Object.fromEntries(new FormData(e.target).entries());
@@ -2938,11 +2963,15 @@
           toast(err.message, 'err');
         }
       };
-      $('#btnFixStack').onclick = async () => {
-        await api('/settings', { method: 'POST', body: { maint: 'fix_ws_ssl_stack' } });
-        await api('/service/all/restart', { method: 'POST' });
-        toast('Wire-Speed BBR+FQ + SSH-WS + SSL stack optimized & restarted');
-      };
+      if (isSuper && $('#btnFixStack')) {
+        $('#btnFixStack').onclick = async () => {
+          try {
+            await api('/settings', { method: 'POST', body: { maint: 'fix_ws_ssl_stack' } });
+            await api('/service/all/restart', { method: 'POST' });
+            toast('Wire-Speed BBR+FQ + SSH-WS + SSL stack optimized & restarted');
+          } catch (err) { toast(err.message || 'Stack optimization failed', 'err'); }
+        };
+      }
       if ($('#vpsBwForm')) {
         const bwMeta = extractBwMeta({ cfg });
         const limInp = $('#bwLimVal');
@@ -3049,7 +3078,7 @@
     ]);
     if (!STATE.isAlive(tok, 'banner')) return;
     STATE.cfg = cfg; syncHud();
-    const isViewer = STATE.me && STATE.me.role === 'viewer';
+    const isViewer = !(STATE.me && STATE.me.role === 'super');
     const allSshUsers = (sshRes && Array.isArray(sshRes.items)) ? sshRes.items : [];
     const sshPreviewUsers = allSshUsers.length
       ? allSshUsers
@@ -3289,17 +3318,19 @@
         const fd = Object.fromEntries(new FormData(e.target).entries());
         const dyn = bnDynBtn ? bnDynBtn.dataset.val === '1' : true;
         const selectedUsers = getSelectedBannerUsers();
-        const r = await api('/settings', {
-          method: 'POST',
-          body: {
-            banner: fd.banner,
-            banner_static: fd.banner_static ?? OLD_STATIC_BANNER_DEFAULT,
-            banner_dynamic: dyn,
-            banner_dynamic_users: selectedUsers
-          }
-        });
-        if (r && r.cfg) STATE.cfg = r.cfg;
-        toast(dyn ? `Dynamic banner applied to ${selectedUsers.length} user(s); others use Old Static Banner` : 'Old Static SSH banner applied for all users');
+        try {
+          const r = await api('/settings', {
+            method: 'POST',
+            body: {
+              banner: fd.banner,
+              banner_static: fd.banner_static ?? OLD_STATIC_BANNER_DEFAULT,
+              banner_dynamic: dyn,
+              banner_dynamic_users: selectedUsers
+            }
+          });
+          if (r && r.cfg) STATE.cfg = r.cfg;
+          toast(dyn ? `Dynamic banner applied to ${selectedUsers.length} user(s); others use Old Static Banner` : 'Old Static SSH banner applied for all users');
+        } catch (err) { toast(err.message || 'Failed to save banner', 'err'); }
       };
     }
   }
@@ -3398,10 +3429,12 @@
     $('#admForm').onsubmit = async (e) => {
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(e.target).entries());
-      await api('/admins', { method: 'POST', body: fd });
-      closeSheet();
-      toast(`Admin ${fd.username} created`);
-      renderAdmins();
+      try {
+        await api('/admins', { method: 'POST', body: fd });
+        closeSheet();
+        toast(`Admin ${fd.username} created`);
+        renderAdmins();
+      } catch (err) { toast(err.message || 'Failed to create admin', 'err'); }
     };
   }
 
@@ -5211,7 +5244,11 @@
           </div>
         </div>`);
       $('#meSettings').onclick = () => { closeSheet(); go('forge'); };
-      $('#meLogout').onclick = async () => { await api('/auth/logout', { method: 'POST' }); closeSheet(); showLogin(); };
+      $('#meLogout').onclick = async () => {
+        try { await api('/auth/logout', { method: 'POST' }); } catch {}
+        closeSheet();
+        showLogin();
+      };
     };
 
     let active2faNonce = '';
