@@ -1383,12 +1383,30 @@
     v.classList.add('is-entering');
   }
 
+  const VALID_BAYS = new Set(['core', 'tunnels', 'xray', 'zivpn', 'engine', 'telemetry', 'forge', 'security', 'admins', 'signals', 'audit', 'chat']);
+  function resolveSavedBay() {
+    let b = (location.hash || '').replace(/^#/, '').trim().toLowerCase();
+    if (!VALID_BAYS.has(b)) {
+      try { b = (sessionStorage.getItem('alyan_bay') || '').trim().toLowerCase(); } catch {}
+    }
+    if (!VALID_BAYS.has(b)) return 'core';
+    if (b === 'security' && STATE.me && STATE.me.role === 'viewer') return 'core';
+    return b;
+  }
+
   function go(bay) {
+    if (!VALID_BAYS.has(bay)) bay = 'core';
+    if (bay === 'security' && STATE.me && STATE.me.role === 'viewer') bay = 'core';
     const tok = ++STATE.navToken;
     if (STATE.navAbort) { try { STATE.navAbort.abort(); } catch {} }
     const ctrl = new AbortController();
     STATE.navAbort = ctrl;
     STATE.bay = bay;
+    try { sessionStorage.setItem('alyan_bay', bay); } catch {}
+    try {
+      const targetHash = `#${bay}`;
+      if (location.hash !== targetHash) history.replaceState(null, '', targetHash);
+    } catch {}
     clearInterval(STATE.timer);
     STATE.timer = null;
     clearInterval(STATE.secTimer);
@@ -4897,7 +4915,7 @@
     STATE.badgeTimer = setInterval(() => {
       if (STATE.bay !== 'chat') refreshChatBadge();
     }, 2500);
-    go(STATE.bay || 'core');
+    go(resolveSavedBay());
   }
 
   async function boot() {
@@ -4923,6 +4941,11 @@
     $('#btnPalette').onclick = openPalette;
     window.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
+    });
+    window.addEventListener('hashchange', () => {
+      if (!STATE.me || $('#app').hidden) return;
+      const hb = resolveSavedBay();
+      if (hb && hb !== STATE.bay) go(hb);
     });
     $('#btnMe').onclick = () => {
       openSheet(`Signed in as ${STATE.me.username}`, 'SESSION PROFILE', `
