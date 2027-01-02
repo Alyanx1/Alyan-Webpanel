@@ -1182,7 +1182,6 @@
         else ccMap.set(m.cc, { cc: m.cc, flag: m.flag, country: m.country, count: 1 });
         return { ip: r.ip, sessions: Number(r.sessions) || 1, ...m };
       });
-      const totalSessions = rows.reduce((acc, r) => acc + (r.sessions || 1), 0);
       const countries = Array.from(ccMap.values()).sort((a, b) => (b.count - a.count) || a.country.localeCompare(b.country));
       let activeCc = (STATE.ipGeoFilter && STATE.ipGeoFilter[gk]) || 'ALL';
       if (activeCc !== 'ALL' && !ccMap.has(activeCc)) {
@@ -1198,10 +1197,10 @@
           <div class="ip-geo-user">
             <b>${esc(g.user)}</b>${g.proto ? `<span class="ip-geo-proto">${esc(g.proto)}</span>` : ''}
           </div>
-          <span class="ip-geo-cnt">${rows.length} ${rows.length === 1 ? 'IP' : 'IPs'}${totalSessions > rows.length ? ` · ${totalSessions} sessions` : ''}</span>
+          <span class="ip-geo-cnt">${rows.length} ${rows.length === 1 ? 'IP' : 'IPs'}</span>
         </div>
         <div class="ip-geo-filter">${filterHtml}</div>
-        <div class="ip-geo-wrap">${rows.map(r => `<span class="ip-geo-chip" data-cc="${esc(r.cc)}"${activeCc !== 'ALL' && activeCc !== r.cc ? ' hidden' : ''}><span class="ip-flag">${esc(r.flag)}</span><span class="ip-addr">${esc(r.ip)}</span><span class="ip-co">${esc(r.country)}</span>${r.sessions > 1 ? `<span class="ip-sess">${r.sessions} sessions</span>` : ''}</span>`).join('')}</div>
+        <div class="ip-geo-wrap">${rows.map(r => `<span class="ip-geo-chip" data-cc="${esc(r.cc)}"${activeCc !== 'ALL' && activeCc !== r.cc ? ' hidden' : ''}><span class="ip-flag">${esc(r.flag)}</span><span class="ip-addr">${esc(r.ip)}</span><span class="ip-co">${esc(r.country)}</span>${r.sessions > 1 ? `<span class="ip-sess">x${r.sessions}</span>` : ''}</span>`).join('')}</div>
       </div>`;
     }).join('')}</div>`;
   }
