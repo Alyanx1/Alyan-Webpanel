@@ -36,6 +36,7 @@ echo "[2/5] Staging Python modules (no .py will ship in final bundle)..."
 cp -f "${ROOT_DIR}/core/banner_sync.py" "${WORK_DIR}/src/banner_sync.py"
 cp -f "${ROOT_DIR}/core/geo_db.py" "${WORK_DIR}/src/geo_db.py"
 cp -f "${ROOT_DIR}/core/qos_sync.py" "${WORK_DIR}/src/qos_sync.py"
+cp -f "${ROOT_DIR}/core/bw_guard.py" "${WORK_DIR}/src/bw_guard.py"
 cp -f "${ROOT_DIR}/core/license_guard.py" "${WORK_DIR}/src/license_guard.py"
 cp -f "${ROOT_DIR}/core/alyan-ctl" "${WORK_DIR}/src/alyan_ctl.py"
 cp -f "${ROOT_DIR}/services/guard/alyan-guard.py" "${WORK_DIR}/src/alyan_guard.py"
@@ -53,6 +54,7 @@ echo "[3/5] Compiling unified native ELF runtime with Nuitka (${ARCH_TAG})..."
   --include-module=banner_sync \
   --include-module=geo_db \
   --include-module=qos_sync \
+  --include-module=bw_guard \
   --include-module=license_guard \
   --include-module=alyan_ctl \
   --include-module=alyan_guard \

@@ -464,7 +464,7 @@ def overlay_live_overview(data: dict[str, Any], is_viewer: bool = False) -> dict
     if not snap:
         return data
     out = dict(data)
-    for k in ("cpu_pct", "ram_pct", "rx_bps", "tx_bps", "rx_total", "tx_total", "hist", "services"):
+    for k in ("cpu_pct", "ram_pct", "rx_bps", "tx_bps", "rx_total", "tx_total", "hist", "services", "vps_bw"):
         if k in snap and snap[k] is not None:
             out[k] = snap[k]
     try:

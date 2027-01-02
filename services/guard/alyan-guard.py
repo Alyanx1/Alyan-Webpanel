@@ -30,6 +30,7 @@ if (_core_dir / "banner_sync.py").exists():
 elif Path("/opt/alyan/core").exists():
     sys.path.insert(0, "/opt/alyan/core")
 import banner_sync
+import bw_guard
 import geo_db
 import license_guard
 import qos_sync
@@ -1433,6 +1434,17 @@ def enforce_cycle():
                 conn.commit()
                 _refresh_zivpn_auth_file(conn)
 
+        rx_bps, tx_bps, rx_tot, tx_tot = read_net_rates(iface)
+        vps_bw_sum = bw_guard.sync_vps_bandwidth(
+            conn,
+            iface,
+            rx_tot,
+            tx_tot,
+            alert_fn=lambda msg: send_telegram_alert(bot_cfg, msg),
+            enforce=True,
+            enforce_recheck=(CYCLE_TICK % 20 == 0),
+        )
+
         conn.commit()
         if ssh_qos_resync or CYCLE_TICK == 1 or (CYCLE_TICK % 20 == 0):
             try:
@@ -1461,7 +1473,6 @@ def enforce_cycle():
     # ─── 2. Record Rolling Telemetry & Fast Snapshot ─────────────────────────
     cpu_pct = read_cpu_pct()
     ram_pct = read_ram_pct()
-    rx_bps, tx_bps, rx_tot, tx_tot = read_net_rates(iface)
 
     HIST["cpu"] = (HIST["cpu"] + [cpu_pct])[-20:]
     HIST["ram"] = (HIST["ram"] + [ram_pct])[-20:]
@@ -1504,6 +1515,7 @@ def enforce_cycle():
         "mtproto_live": mtp_live,
         "zivpn_live": ziv_live,
         "zivpn_online": ziv_online_cnt,
+        "vps_bw": vps_bw_sum,
     }
     tmp = LIVE_OUT.with_suffix(".tmp")
     tmp.write_text(json.dumps(snapshot), encoding="utf-8")

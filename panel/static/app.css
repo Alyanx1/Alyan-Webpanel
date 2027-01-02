@@ -1153,6 +1153,39 @@ td { padding: 11px 14px; border-top: 1px solid var(--line); font-family: var(--f
 .sec-acct-name { display: block; font: 600 13px var(--f-body); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sec-acct-sub { display: block; font: 500 10.5px var(--f-mono); color: var(--dim); }
 
+/* ─── VPS Bandwidth Pool & Guard ─── */
+.bw-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
+.bw-val { font: 700 22px var(--f-display); color: var(--text); }
+.bw-val small { font: 600 13px var(--f-mono); color: var(--muted); margin-left: 4px; }
+.bw-rem { font: 600 11.5px var(--f-mono); color: var(--amber); }
+.bw-bar-wrap { height: 10px; border-radius: 999px; background: #07070b; border: 1px solid var(--line); overflow: hidden; margin-bottom: 12px; }
+.bw-bar-fill { height: 100%; border-radius: 999px; background: var(--flame); transition: width .28s ease; }
+.bw-bar-fill.crit { background: linear-gradient(90deg, #ff2d2d, #ff6b6b); }
+.bw-st-grid { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
+.bw-cap-alert {
+  padding: 9px 12px; border-radius: 11px; margin-bottom: 11px;
+  background: rgba(255, 45, 45, .12); border: 1px solid rgba(255, 45, 45, .42);
+  color: #ffb4b4; font: 600 12px/1.4 var(--f-body);
+}
+.mod.warn { border-color: rgba(255, 176, 0, .5); }
+.mod.crit { border-color: rgba(255, 45, 45, .6); box-shadow: 0 0 24px rgba(255, 35, 35, .16); }
+.bw-presets { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px; }
+.bw-preset {
+  padding: 8px 6px; border-radius: 10px; border: 1px solid var(--line);
+  background: #0b0b12; color: var(--text); font: 700 12px var(--f-mono);
+  text-align: center; transition: border-color .15s, background .15s, color .15s;
+}
+.bw-preset:hover { border-color: rgba(255, 110, 40, .45); }
+.bw-preset.on { border-color: var(--orange); background: rgba(255, 90, 0, .16); color: var(--gold); }
+.bw-cfg-row { display: grid; grid-template-columns: 1.2fr 1fr 0.9fr; gap: 10px; }
+.bw-inp-pair { display: flex; gap: 6px; }
+.bw-inp-pair select { width: 88px; flex: none; }
+@media (max-width: 720px) {
+  .bw-st-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  .bw-presets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .bw-cfg-row { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 719px) {
   .sec-guard-bar { padding: 12px; gap: 10px; flex-wrap: nowrap; }
   .sec-guard-ic { width: 34px; height: 34px; }

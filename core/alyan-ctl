@@ -34,6 +34,7 @@ if (_ctl_dir / "banner_sync.py").exists():
 elif (INSTALL_DIR / "core").exists():
     sys.path.insert(0, str(INSTALL_DIR / "core"))
 import banner_sync
+import bw_guard
 import geo_db
 import qos_sync
 TPL_DIR = INSTALL_DIR / "templates"
@@ -837,6 +838,11 @@ def build_cfg_dict(conn: sqlite3.Connection) -> dict:
     ziv = get_zivpn_cfg(conn)
     ziv["running"] = subprocess.run(["systemctl", "is-active", "--quiet", "alyan-zivpn"]).returncode == 0
     ziv["installed"] = ZIVPN_BIN.exists()
+    iface = get_setting(conn, "iface", "eth0")
+    snap = read_live_snapshot()
+    vps_bw = snap.get("vps_bw") or bw_guard.get_summary(
+        conn, iface, int(snap.get("rx_total", 0)), int(snap.get("tx_total", 0))
+    )
     return {
         "domain": get_setting(conn, "domain", "localhost"),
         "panel_port": int(get_setting(conn, "panel_port", "8443")),
@@ -860,6 +866,7 @@ def build_cfg_dict(conn: sqlite3.Connection) -> dict:
             "login_alerts": bool(sec.get("login_alerts", True)),
             "has_master": bool(sec.get("master_hash")),
         },
+        "vps_bw": vps_bw,
     }
 
 
@@ -1581,6 +1588,7 @@ def build_overview_payload(conn: sqlite3.Connection, actor_info: dict) -> dict:
         "services": svcs,
         "cfg": cfg,
         "hist": hist,
+        "vps_bw": cfg.get("vps_bw") or bw_guard.get_summary(conn, iface, inst["rx_total"], inst["tx_total"]),
     }
 
 
@@ -2525,7 +2533,7 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
             add_audit(conn, uname, "password_change", f"user={actual_user}", ip)
 
     # Global server mutations require Super Admin
-    server_keys = {"domain", "panel_port", "ssl_renew", "banner", "banner_static", "banner_dynamic", "banner_dynamic_users", "bot", "mtproto", "zivpn", "security", "maint"}
+    server_keys = {"domain", "panel_port", "ssl_renew", "banner", "banner_static", "banner_dynamic", "banner_dynamic_users", "bot", "mtproto", "zivpn", "security", "vps_bw", "maint"}
     if any(k in payload for k in server_keys) and not is_super:
         raise PermissionError("Only Super Admins may modify global server settings")
 
@@ -2695,6 +2703,14 @@ def apply_settings(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip
             sec["twofa_enabled"] = want_2fa
         set_setting(conn, "security_json", json.dumps(sec))
         add_audit(conn, uname, "security_update", f"2fa={bool(sec.get('twofa_enabled'))} alerts={bool(sec.get('login_alerts'))}", ip)
+
+    if isinstance(payload.get("vps_bw"), dict):
+        iface = get_setting(conn, "iface", "eth0")
+        inst_net = instant_host_metrics(iface)
+        _, bw_detail = bw_guard.update_vps_bw_settings(
+            conn, iface, inst_net["rx_total"], inst_net["tx_total"], payload["vps_bw"]
+        )
+        add_audit(conn, uname, "vps_bw_config", bw_detail, ip)
 
     if payload.get("maint") == "fix_ws_ssl_stack":
         conn.execute("DELETE FROM settings WHERE key IN ('qos_json', 'speedtest_json')")

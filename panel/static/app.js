@@ -606,6 +606,48 @@
     do { v /= 1024; i++; } while (v >= 1024 && i < u.length - 1);
     return v.toFixed(2) + ' ' + u[i];
   };
+  const fmtDecBytes = (b) => {
+    const n = Math.max(0, Number(b) || 0);
+    if (n < 1000) return Math.round(n) + ' B';
+    const u = ['KB', 'MB', 'GB', 'TB'];
+    let i = -1, v = n;
+    do { v /= 1000; i++; } while (v >= 1000 && i < u.length - 1);
+    return (i >= 2 ? v.toFixed(2) : v.toFixed(1)) + ' ' + u[i];
+  };
+  const fmtDecNumUnit = (b) => {
+    const n = Math.max(0, Number(b) || 0);
+    if (n < 1000000000) return { val: (n / 1000000).toFixed(1), unit: 'MB' };
+    if (n < 1000000000000) return { val: (n / 1000000000).toFixed(1), unit: 'GB' };
+    return { val: (n / 1000000000000).toFixed(2), unit: 'TB' };
+  };
+  const fmtCapStr = (gb) => {
+    const v = Math.max(0, Number(gb) || 0);
+    if (v <= 0) return 'Unlim';
+    if (v >= 1000) return +(v / 1000).toFixed(2) + ' TB';
+    return +v.toFixed(1) + ' GB';
+  };
+  const extractBwMeta = (d) => {
+    const bw = (d && (d.vps_bw || (d.cfg && d.cfg.vps_bw))) || {};
+    const limitGb = Math.max(0, Number(bw.limit_gb) || 0);
+    const limitBytes = limitGb > 0 ? Math.round(limitGb * 1000000000) : 0;
+    const mode = bw.mode === 'both' ? 'both' : 'tx';
+    const cycleRx = Number(bw.cycle_rx ?? d?.rx_total ?? 0);
+    const cycleTx = Number(bw.cycle_tx ?? d?.tx_total ?? 0);
+    const usedBytes = Number(bw.used_bytes ?? (mode === 'tx' ? cycleTx : (cycleRx + cycleTx)));
+    const pct = limitBytes > 0 ? Math.min(999, (usedBytes / limitBytes) * 100) : 0;
+    const remBytes = limitBytes > 0 ? Math.max(0, limitBytes - usedBytes) : 0;
+    const allTotal = Number(bw.all_rx || 0) + Number(bw.all_tx || 0);
+    const bootTotal = Number(bw.boot_rx ?? d?.rx_total ?? 0) + Number(bw.boot_tx ?? d?.tx_total ?? 0);
+    return {
+      limitGb, limitBytes, mode,
+      resetDay: Number(bw.reset_day || 1),
+      daysLeft: Number(bw.days_left ?? 30),
+      cycleRx, cycleTx, usedBytes, pct, remBytes,
+      allTotal: allTotal > 0 ? allTotal : (cycleRx + cycleTx),
+      bootTotal,
+      capped: Boolean(bw.capped),
+    };
+  };
   const fmtRate = (bps) => fmtBytes(bps) + '/s';
   const fmtSpeed = (bps) => {
     const n = Math.max(0, Number(bps) || 0);
@@ -1500,6 +1542,13 @@
       };
       const netPct = Math.min(100, Math.round(((d.rx_bps + d.tx_bps) / (125 * 1048576)) * 100) + 8);
       const runCount = d.services.filter(s => s.status === 'running').length;
+      const bw = extractBwMeta(d);
+      const bwNum = fmtDecNumUnit(bw.usedBytes);
+      const bwSubTxt = bw.limitBytes > 0
+        ? `<span><i class="dot ${bw.capped ? 'fire' : 'lit'}"></i> <b>${bw.pct.toFixed(1)}%</b> ${bw.capped ? 'CAPPED' : 'used'}</span><span>${bw.mode === 'both' ? 'RX+TX' : 'TX'} · ${bw.daysLeft}d</span>`
+        : `<span><i class="dot lit"></i> <b>${bw.mode === 'both' ? 'RX+TX' : 'TX'}</b></span><span>cycle · ${bw.daysLeft}d</span>`;
+      const xzTotal = (d.xray_total || 0) + (d.zivpn_total || 0);
+      const xzOnline = (d.xray_online || 0) + (d.zivpn_online || 0);
       const spRx = sparkPath(d.hist.rx, 460, 110);
       const spTx = sparkPath(d.hist.tx, 460, 110);
 
@@ -1526,7 +1575,7 @@
                 <div class="lg"><i style="background:#ff2d2d"></i><b>CPU CORE</b><span class="v" id="coreValCpu">${d.cpu_pct}%</span><div class="s" id="coreSubCpu">load ${esc(d.load)}</div></div>
                 <div class="lg"><i style="background:#ff6a00"></i><b>MEMORY</b><span class="v" id="coreValRam">${d.ram_pct}%</span><div class="s" id="coreSubRam">${fmtBytes(d.ram_used)} / ${fmtBytes(d.ram_total)}</div></div>
                 <div class="lg"><i style="background:#ffb000"></i><b>STORAGE</b><span class="v" id="coreValDisk">${d.disk_pct}%</span><div class="s" id="coreSubDisk">${fmtBytes(d.disk_used)} / ${fmtBytes(d.disk_total)}</div></div>
-                <div class="lg"><i style="background:#ffd36b"></i><b>THROUGHPUT</b><span class="v" id="coreValNet">↓ ${fmtRate(d.rx_bps)}</span><div class="s" id="coreSubNet">↑ ${fmtRate(d.tx_bps)} · total ${fmtBytes(d.rx_total + d.tx_total)}</div></div>
+                <div class="lg"><i style="background:#ffd36b"></i><b>THROUGHPUT</b><span class="v" id="coreValNet">↓ ${fmtRate(d.rx_bps)}</span><div class="s" id="coreSubNet">↑ ${fmtRate(d.tx_bps)} · total ${fmtDecBytes(bw.cycleRx + bw.cycleTx)}</div></div>
               </div>
             </section>
 
@@ -1550,6 +1599,16 @@
                 <div class="k">${ic('chart')} VPS INFO</div>
                 <div class="v"><small id="coreVpsIp">${esc(d.cfg.ip)}</small></div>
                 <div class="s"><span><b id="coreVpsOs">${esc(d.cfg.os)}</b></span><span id="coreVpsUp">up ${esc(d.cfg.uptime)}</span></div>
+              </div>
+              <div class="mod kpi" style="cursor:pointer" data-nav="telemetry">
+                <div class="k">${ic('bolt')} VPS BANDWIDTH</div>
+                <div class="v" id="coreBwVal">${bwNum.val} <small>${bwNum.unit}${bw.limitBytes > 0 ? ' / ' + esc(fmtCapStr(bw.limitGb)) : ' · Unlim'}</small></div>
+                <div class="s" id="coreBwSub">${bwSubTxt}</div>
+              </div>
+              <div class="mod kpi" style="cursor:pointer" data-nav="xray">
+                <div class="k">${ic('zivpn')} XRAY &amp; ZIVPN</div>
+                <div class="v"><span id="coreXzTot">${xzTotal}</span> <small>accounts</small></div>
+                <div class="s"><span><i class="dot lit"></i> <b id="coreXzLive">${xzOnline}</b> live</span><span>VLESS · UDP</span></div>
               </div>
             </div>
           </div>
@@ -1647,7 +1706,7 @@
       setTxt('#coreValDisk', `${d.disk_pct}%`);
       setTxt('#coreSubDisk', `${fmtBytes(d.disk_used)} / ${fmtBytes(d.disk_total)}`);
       setTxt('#coreValNet', `↓ ${fmtRate(d.rx_bps)}`);
-      setTxt('#coreSubNet', `↑ ${fmtRate(d.tx_bps)} · total ${fmtBytes(d.rx_total + d.tx_total)}`);
+      setTxt('#coreSubNet', `↑ ${fmtRate(d.tx_bps)} · total ${fmtDecBytes(bw.cycleRx + bw.cycleTx)}`);
       setTxt('#coreSshTot', d.ssh_total);
       setTxt('#coreSshLive', d.ssh_online);
       setTxt('#coreSslDays', d.cfg.ssl_days);
@@ -1657,6 +1716,13 @@
       setTxt('#coreVpsIp', d.cfg.ip);
       setTxt('#coreVpsOs', d.cfg.os);
       setTxt('#coreVpsUp', `up ${d.cfg.uptime}`);
+      const bwValEl = $('#coreBwVal');
+      const bwNextHtml = `${bwNum.val} <small>${bwNum.unit}${bw.limitBytes > 0 ? ' / ' + esc(fmtCapStr(bw.limitGb)) : ' · Unlim'}</small>`;
+      if (bwValEl && bwValEl.innerHTML !== bwNextHtml) bwValEl.innerHTML = bwNextHtml;
+      const bwSubEl = $('#coreBwSub');
+      if (bwSubEl && bwSubEl.innerHTML !== bwSubTxt) bwSubEl.innerHTML = bwSubTxt;
+      setTxt('#coreXzTot', xzTotal);
+      setTxt('#coreXzLive', xzOnline);
       setTxt('#coreStreamSub', `↓ ${fmtRate(d.rx_bps)} · ↑ ${fmtRate(d.tx_bps)}`);
       if ($('#coreSpRxArea')) $('#coreSpRxArea').setAttribute('d', spRx.area);
       if ($('#coreSpRxLine')) $('#coreSpRxLine').setAttribute('d', spRx.line);
@@ -2432,14 +2498,14 @@
     }, 2000);
   }
 
-  /* ═════════════════════ 5. VPS INFO (Hardware, Wire-Speed Throughput & Load · 1.5s Sync) ═════════════════════ */
+  /* ═════════════════════ 5. VPS INFO (Hardware, Wire-Speed Throughput & Bandwidth Pool · 1.5s Sync) ═════════════════════ */
   async function renderTelemetry(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
     let telBusy = false;
     let telMounted = false;
     setBayHead(
       'SERVER SPECS & LIVE TRAFFIC',
       'VPS Info',
-      'Hardware profile, kernel BBR + FQ wire-speed engine, live NIC throughput & CPU/Memory curves'
+      'Hardware profile, persistent VPS bandwidth pool, kernel BBR + FQ & live NIC throughput'
     );
     const setTxt = (id, txt) => { const el = $(id); if (el && el.textContent !== String(txt)) el.textContent = String(txt); };
 
@@ -2447,10 +2513,21 @@
       const d = await api('/telemetry', sig ? { signal: sig } : {});
       if (!STATE.isAlive(tok, 'telemetry')) return;
       STATE.cfg = d.cfg; syncHud();
-      const spCpu = sparkPath(d.hist.cpu, 540, 175, 100);
-      const spRam = sparkPath(d.hist.ram, 540, 175, 100);
       const spRx = sparkPath(d.hist.rx, 460, 118);
       const spTx = sparkPath(d.hist.tx, 460, 118);
+      const bw = extractBwMeta(d);
+      const barPct = bw.limitBytes > 0 ? Math.min(100, Math.max(bw.usedBytes > 0 ? 1.5 : 0, bw.pct)) : 0;
+      const bwStateCls = bw.capped ? 'crit' : (bw.pct >= 80 && bw.limitBytes > 0 ? 'warn' : 'hot');
+      const bwPillCls = bw.capped ? 'fire' : (bw.pct >= 80 && bw.limitBytes > 0 ? 'ember' : 'lit');
+      const bwPillTxt = bw.capped
+        ? 'EXCEEDED · STOPPED'
+        : (bw.limitBytes > 0 ? `${bw.pct.toFixed(1)}% · ${bw.pct >= 80 ? 'WARNING' : 'SAFE'}` : 'UNLIMITED');
+      const bwHeadline = bw.limitBytes > 0
+        ? `${fmtDecBytes(bw.usedBytes)} <small>/ ${bw.limitGb.toLocaleString()} GB (${esc(fmtCapStr(bw.limitGb))})</small>`
+        : `${fmtDecBytes(bw.usedBytes)} <small>used · Unlimited Cap</small>`;
+      const bwRemTxt = bw.limitBytes > 0
+        ? `${fmtDecBytes(bw.remBytes)} left · Reset in ${bw.daysLeft}d`
+        : `Cycle reset in ${bw.daysLeft}d`;
 
       if (!telMounted || !$('#telRxPath')) {
         telMounted = true;
@@ -2467,7 +2544,7 @@
                 <dt>System Uptime</dt><dd id="telUptime">${esc(d.cfg.uptime)}</dd>
                 <dt>Memory</dt><dd id="telMem">${fmtBytes(d.ram_used)} / ${fmtBytes(d.ram_total)} (${d.ram_pct}%)</dd>
                 <dt>Disk Volume</dt><dd id="telDisk">${fmtBytes(d.disk_used)} / ${fmtBytes(d.disk_total)} (${d.disk_pct}%)</dd>
-                <dt>Total Traffic</dt><dd id="telTraffic">↓ ${fmtBytes(d.rx_total)} · ↑ ${fmtBytes(d.tx_total)}</dd>
+                <dt>Cycle Traffic</dt><dd id="telTraffic">↓ ${fmtDecBytes(bw.cycleRx)} · ↑ ${fmtDecBytes(bw.cycleTx)}</dd>
               </dl>
             </section>
 
@@ -2495,17 +2572,30 @@
               </dl>
             </section>
 
-            <section class="mod span2">
-              <div class="mod-h"><h3>${ic('chart')} CPU &amp; Memory Load Curve</h3><span class="sub">Live 1.5s rolling window</span></div>
-              <div class="legend">
-                <span><i style="background:#ff2d2d"></i><span id="telCpuLbl">CPU ${d.cpu_pct}%</span></span>
-                <span><i style="background:#ffb000"></i><span id="telRamLbl">RAM ${d.ram_pct}%</span></span>
+            <section class="mod span2 ${bwStateCls}" id="telBwCard">
+              <div class="mod-h">
+                <h3>${ic('bolt')} VPS Bandwidth Pool</h3>
+                <div class="chips">
+                  <span class="pill lit" id="telBwMode">${bw.mode === 'both' ? 'COMBINED (RX+TX)' : 'OUTBOUND (TX)'}</span>
+                  <span class="pill ${bwPillCls}" id="telBwPill">${bwPillTxt}</span>
+                </div>
               </div>
-              <svg viewBox="0 0 540 175" preserveAspectRatio="none" class="chart">
-                <path id="telCpuArea" d="${spCpu.area}" fill="rgba(255,45,45,.16)"/>
-                <path id="telCpuPath" d="${spCpu.line}" fill="none" stroke="#ff2d2d" stroke-width="2.4"/>
-                <path id="telRamPath" d="${spRam.line}" fill="none" stroke="#ffb000" stroke-width="2" stroke-dasharray="5 4"/>
-              </svg>
+              <div class="bw-cap-alert" id="telBwAlert" ${bw.capped ? '' : 'hidden'}>
+                Bandwidth cap reached. Tunnel daemons stopped safely to prevent overage — SSH :22 &amp; Webpanel remain online. Go to Settings to adjust limit or resume.
+              </div>
+              <div class="bw-top">
+                <div class="bw-val" id="telBwVal">${bwHeadline}</div>
+                <div class="bw-rem" id="telBwRem">${bwRemTxt}</div>
+              </div>
+              <div class="bw-bar-wrap" ${bw.limitBytes > 0 ? '' : 'hidden'} id="telBwBarWrap">
+                <div class="bw-bar-fill ${bw.capped ? 'crit' : ''}" id="telBwBar" style="width:${barPct}%"></div>
+              </div>
+              <div class="st-res bw-st-grid">
+                <div class="st"><span>OUTBOUND (TX)</span><b id="telBwTx">${fmtDecBytes(bw.cycleTx)}</b></div>
+                <div class="st"><span>INBOUND (RX)</span><b id="telBwRx">${fmtDecBytes(bw.cycleRx)}</b></div>
+                <div class="st"><span>ALL-TIME</span><b id="telBwAll">${fmtDecBytes(bw.allTotal)}</b></div>
+                <div class="st"><span>SINCE REBOOT</span><b id="telBwBoot">${fmtDecBytes(bw.bootTotal)}</b></div>
+              </div>
             </section>
           </div>`);
         return;
@@ -2514,19 +2604,35 @@
       setTxt('#telUptime', d.cfg.uptime);
       setTxt('#telMem', `${fmtBytes(d.ram_used)} / ${fmtBytes(d.ram_total)} (${d.ram_pct}%)`);
       setTxt('#telDisk', `${fmtBytes(d.disk_used)} / ${fmtBytes(d.disk_total)} (${d.disk_pct}%)`);
-      setTxt('#telTraffic', `↓ ${fmtBytes(d.rx_total)} · ↑ ${fmtBytes(d.tx_total)}`);
+      setTxt('#telTraffic', `↓ ${fmtDecBytes(bw.cycleRx)} · ↑ ${fmtDecBytes(bw.cycleTx)}`);
       setTxt('#telRx', `↓ ${fmtRate(d.rx_bps)}`);
       setTxt('#telTx', `↑ ${fmtRate(d.tx_bps)}`);
       setTxt('#telOnline', `${d.ssh_online || 0} online`);
       setTxt('#telLoad', `${d.load} (${d.cpu_pct}%)`);
-      setTxt('#telCpuLbl', `CPU ${d.cpu_pct}%`);
-      setTxt('#telRamLbl', `RAM ${d.ram_pct}%`);
       if ($('#telRxArea')) $('#telRxArea').setAttribute('d', spRx.area);
       if ($('#telRxPath')) $('#telRxPath').setAttribute('d', spRx.line);
       if ($('#telTxPath')) $('#telTxPath').setAttribute('d', spTx.line);
-      if ($('#telCpuArea')) $('#telCpuArea').setAttribute('d', spCpu.area);
-      if ($('#telCpuPath')) $('#telCpuPath').setAttribute('d', spCpu.line);
-      if ($('#telRamPath')) $('#telRamPath').setAttribute('d', spRam.line);
+      const bwCard = $('#telBwCard');
+      if (bwCard) bwCard.className = `mod span2 ${bwStateCls}`;
+      setTxt('#telBwMode', bw.mode === 'both' ? 'COMBINED (RX+TX)' : 'OUTBOUND (TX)');
+      const pillEl = $('#telBwPill');
+      if (pillEl) {
+        pillEl.className = `pill ${bwPillCls}`;
+        if (pillEl.textContent !== bwPillTxt) pillEl.textContent = bwPillTxt;
+      }
+      if ($('#telBwAlert')) $('#telBwAlert').hidden = !bw.capped;
+      const valEl = $('#telBwVal');
+      if (valEl && valEl.innerHTML !== bwHeadline) valEl.innerHTML = bwHeadline;
+      setTxt('#telBwRem', bwRemTxt);
+      if ($('#telBwBarWrap')) $('#telBwBarWrap').hidden = !(bw.limitBytes > 0);
+      if ($('#telBwBar')) {
+        $('#telBwBar').style.width = `${barPct}%`;
+        $('#telBwBar').classList.toggle('crit', bw.capped);
+      }
+      setTxt('#telBwTx', fmtDecBytes(bw.cycleTx));
+      setTxt('#telBwRx', fmtDecBytes(bw.cycleRx));
+      setTxt('#telBwAll', fmtDecBytes(bw.allTotal));
+      setTxt('#telBwBoot', fmtDecBytes(bw.bootTotal));
     };
 
     await drawTel();
@@ -2697,6 +2803,59 @@
         </section>`}
 
         ${STATE.me && STATE.me.role === 'super' ? (() => {
+          const bw = extractBwMeta({ cfg });
+          const initUnit = bw.limitGb >= 1000 || bw.limitGb === 0 ? 'TB' : 'GB';
+          const initNum = bw.limitGb === 0 ? 0 : (initUnit === 'TB' ? +(bw.limitGb / 1000).toFixed(3) : +bw.limitGb.toFixed(1));
+          const bwPillCls = bw.capped ? 'fire' : (bw.limitGb > 0 ? 'lit' : '');
+          const bwPillTxt = bw.capped ? 'CAPPED · STOPPED' : (bw.limitGb > 0 ? `ACTIVE · ${fmtCapStr(bw.limitGb)}` : 'UNLIMITED');
+          return `
+        <!-- VPS Bandwidth Cap & Guard -->
+        <section class="mod span2">
+          <div class="mod-h">
+            <h3>${ic('bolt')} VPS Bandwidth Cap &amp; Guard</h3>
+            <span class="pill ${bwPillCls}" id="bwSetPill">${bwPillTxt}</span>
+          </div>
+          <form class="stack" id="vpsBwForm" autocomplete="off">
+            <div class="bw-presets" id="bwPresets">
+              ${[0, 3000, 3500, 4000, 4500, 5000].map(g => `<button type="button" class="bw-preset ${Math.round(bw.limitGb) === g ? 'on' : ''}" data-gb="${g}">${g === 0 ? 'Unlim' : (g / 1000) + ' TB'}</button>`).join('')}
+            </div>
+            <div class="bw-cfg-row">
+              <label class="field">
+                <span>Custom Bandwidth Limit (0 = Unlimited)</span>
+                <div class="bw-inp-pair">
+                  <input id="bwLimVal" name="limit_val" type="number" min="0" step="0.1" value="${initNum}" required/>
+                  <select id="bwLimUnit" name="limit_unit">
+                    <option value="TB" ${initUnit === 'TB' ? 'selected' : ''}>TB</option>
+                    <option value="GB" ${initUnit === 'GB' ? 'selected' : ''}>GB</option>
+                  </select>
+                </div>
+              </label>
+              <label class="field">
+                <span>Traffic Count Mode</span>
+                <select id="bwModeSel" name="mode">
+                  <option value="tx" ${bw.mode === 'tx' ? 'selected' : ''}>Outbound Only (TX)</option>
+                  <option value="both" ${bw.mode === 'both' ? 'selected' : ''}>Combined (RX + TX)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Cycle Reset Day (1-28)</span>
+                <input id="bwResetDay" name="reset_day" type="number" min="1" max="28" value="${bw.resetDay}" required/>
+              </label>
+            </div>
+            <p class="note">Current cycle usage: <b>${fmtDecBytes(bw.usedBytes)}</b> (${bw.mode === 'both' ? 'RX+TX' : 'Outbound TX'}) · Cycle resets every month on day <b>${bw.resetDay}</b> (${bw.daysLeft}d left). Telegram alerts fire at <b>80%</b>, <b>90%</b> &amp; <b>100%</b>; at <b>100%</b> tunnel services stop safely while SSH :22, Webpanel &amp; Telegram Bot remain online.</p>
+            <div class="bw-cap-alert" id="bwConfirmWarn" hidden>
+              Current cycle usage (${fmtDecBytes(bw.usedBytes)}) already meets or exceeds this limit — saving will stop tunnel services immediately. Click <b>Save Bandwidth Cap</b> again to confirm.
+            </div>
+            <div class="chips">
+              <button type="submit" class="btn btn-flame sm">${ic('check')}<span>Save Bandwidth Cap</span></button>
+              <button type="button" class="btn sm" id="btnBwReset">${ic('refresh')}<span>Reset Cycle Usage</span></button>
+              ${bw.capped ? `<button type="button" class="btn btn-danger sm" id="btnBwResume">${ic('power')}<span>Resume All Tunnels</span></button>` : ''}
+            </div>
+          </form>
+        </section>`;
+        })() : ''}
+
+        ${STATE.me && STATE.me.role === 'super' ? (() => {
           const sec = cfg.security || {};
           return `
         <!-- Login Security & 2FA -->
@@ -2784,6 +2943,71 @@
         await api('/service/all/restart', { method: 'POST' });
         toast('Wire-Speed BBR+FQ + SSH-WS + SSL stack optimized & restarted');
       };
+      if ($('#vpsBwForm')) {
+        const bwMeta = extractBwMeta({ cfg });
+        const limInp = $('#bwLimVal');
+        const unitSel = $('#bwLimUnit');
+        const warnBox = $('#bwConfirmWarn');
+        let bwWarnArmed = false;
+        const syncPresetActive = () => {
+          const curGb = unitSel.value === 'TB' ? (Number(limInp.value) || 0) * 1000 : (Number(limInp.value) || 0);
+          $$('#bwPresets .bw-preset').forEach(b => b.classList.toggle('on', Math.abs(Number(b.dataset.gb) - curGb) < 0.05));
+          bwWarnArmed = false;
+          if (warnBox) warnBox.hidden = true;
+        };
+        $$('#bwPresets .bw-preset').forEach(b => {
+          b.onclick = () => {
+            const g = Number(b.dataset.gb) || 0;
+            if (g === 0) {
+              limInp.value = 0; unitSel.value = 'TB';
+            } else {
+              unitSel.value = 'TB'; limInp.value = +(g / 1000).toFixed(2);
+            }
+            syncPresetActive();
+          };
+        });
+        limInp.addEventListener('input', syncPresetActive);
+        unitSel.addEventListener('change', syncPresetActive);
+        $('#vpsBwForm').onsubmit = async (e) => {
+          e.preventDefault();
+          const rawVal = Math.max(0, Number(limInp.value) || 0);
+          const limitGb = unitSel.value === 'TB' ? +(rawVal * 1000).toFixed(3) : +rawVal.toFixed(3);
+          const modeVal = $('#bwModeSel').value === 'both' ? 'both' : 'tx';
+          const resetDay = Math.max(1, Math.min(28, parseInt($('#bwResetDay').value, 10) || 1));
+          const curUsed = modeVal === 'both' ? (bwMeta.cycleRx + bwMeta.cycleTx) : bwMeta.cycleTx;
+          if (limitGb > 0 && curUsed >= limitGb * 1000000000 && !bwWarnArmed) {
+            bwWarnArmed = true;
+            if (warnBox) warnBox.hidden = false;
+            return;
+          }
+          try {
+            const r = await api('/settings', { method: 'POST', body: { vps_bw: { limit_gb: limitGb, mode: modeVal, reset_day: resetDay } } });
+            if (r.cfg) STATE.cfg = r.cfg;
+            toast(limitGb > 0 ? `VPS bandwidth cap set to ${fmtCapStr(limitGb)} (${modeVal === 'both' ? 'RX+TX' : 'Outbound TX'})` : 'VPS bandwidth cap set to Unlimited');
+            renderForge();
+          } catch (err) { toast(err.message, 'err'); }
+        };
+        if ($('#btnBwReset')) {
+          $('#btnBwReset').onclick = async () => {
+            try {
+              const r = await api('/settings', { method: 'POST', body: { vps_bw: { action: 'reset' } } });
+              if (r.cfg) STATE.cfg = r.cfg;
+              toast('VPS bandwidth cycle usage reset to 0');
+              renderForge();
+            } catch (err) { toast(err.message, 'err'); }
+          };
+        }
+        if ($('#btnBwResume')) {
+          $('#btnBwResume').onclick = async () => {
+            try {
+              const r = await api('/settings', { method: 'POST', body: { vps_bw: { action: 'resume' } } });
+              if (r.cfg) STATE.cfg = r.cfg;
+              toast('All tunnel services resumed');
+              renderForge();
+            } catch (err) { toast(err.message, 'err'); }
+          };
+        }
+      }
       if ($('#secForm')) {
         const bindTog = (id) => {
           const el = $(id);
