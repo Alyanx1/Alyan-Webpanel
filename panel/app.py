@@ -1013,6 +1013,60 @@ async def api_service_action(svc_id: str, action: str, request: Request, sess: d
     return res
 
 
+# ─── Geo Security Firewall Routes ─────────────────────────────────────────────
+@app.get("/api/security")
+async def api_security_get(request: Request, sess: dict = Depends(require_session)):
+    if sess.get("role") == "viewer":
+        raise HTTPException(status_code=403, detail="Viewer role cannot access Security settings")
+    data = await run_ctl(["geo-security-get"], actor=sess["username"], ip=client_ip(request))
+    snap = read_live_snap()
+    ssh_live = snap.get("ssh_live") or {}
+    xray_live = snap.get("xray_live") or {}
+    for a in data.get("ssh_accounts") or []:
+        lv = ssh_live.get(a.get("name") or "")
+        a["online"] = int(lv.get("online", 0)) if isinstance(lv, dict) else 0
+    for a in data.get("xray_accounts") or []:
+        lv = xray_live.get(a.get("uuid") or "")
+        a["online"] = int(lv.get("online", 0)) if isinstance(lv, dict) else 0
+    return JSONResponse(data, headers=NO_CACHE_HEADERS)
+
+
+@app.post("/api/security")
+async def api_security_save(request: Request, sess: dict = Depends(require_session)):
+    b = await request.json()
+    res = await run_ctl(
+        ["geo-security-save", "--json", json.dumps(b)],
+        actor=sess["username"],
+        ip=client_ip(request),
+    )
+    invalidate_read_cache()
+    return res
+
+
+@app.post("/api/security/unban")
+async def api_security_unban(request: Request, sess: dict = Depends(require_session)):
+    b = await request.json()
+    res = await run_ctl(
+        ["geo-ban-unban", "--ip", str(b.get("ip") or "")],
+        actor=sess["username"],
+        ip=client_ip(request),
+    )
+    invalidate_read_cache()
+    return res
+
+
+@app.delete("/api/security/logs")
+async def api_security_logs_clear(request: Request, mode: str = "expired", sess: dict = Depends(require_session)):
+    clean_mode = "all" if mode == "all" else "expired"
+    res = await run_ctl(
+        ["geo-ban-clear", "--mode", clean_mode],
+        actor=sess["username"],
+        ip=client_ip(request),
+    )
+    invalidate_read_cache()
+    return res
+
+
 # ─── Settings, Telegram, Admins & Activity List Routes ───────────────────────
 @app.post("/api/settings")
 async def api_settings(request: Request, sess: dict = Depends(require_session)):

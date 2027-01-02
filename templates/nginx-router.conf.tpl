@@ -1,9 +1,36 @@
 # ═════════════════════════════════════════════════════════════════════════════
 #  🔥 ALYAN WEBPANEL — Edge Router & Real-IP Multiplexer (Nginx)
 # ═════════════════════════════════════════════════════════════════════════════
-map $http_cf_connecting_ip $client_real_ip {
-    "" $proxy_protocol_addr;
-    default $http_cf_connecting_ip;
+geo $proxy_protocol_addr $is_cf_proxy {
+    default 0;
+    127.0.0.1/32 1;
+    173.245.48.0/20 1;
+    103.21.244.0/22 1;
+    103.22.200.0/22 1;
+    103.31.4.0/22 1;
+    141.101.64.0/18 1;
+    108.162.192.0/18 1;
+    190.93.240.0/20 1;
+    188.114.96.0/20 1;
+    197.234.240.0/22 1;
+    198.41.128.0/17 1;
+    162.158.0.0/15 1;
+    104.16.0.0/13 1;
+    104.24.0.0/14 1;
+    172.64.0.0/13 1;
+    131.0.72.0/22 1;
+    2400:cb00::/32 1;
+    2606:4700::/32 1;
+    2803:f800::/32 1;
+    2405:b500::/32 1;
+    2405:8100::/32 1;
+    2a06:98c0::/29 1;
+    2c0f:f248::/32 1;
+}
+
+map "$is_cf_proxy:$http_cf_connecting_ip" $client_real_ip {
+    ~^1:(.+)$ $1;
+    default $proxy_protocol_addr;
 }
 
 server {
@@ -35,9 +62,21 @@ server {
         proxy_read_timeout 30s;
     }
 
+    # ─── Internal Geo-Ban Pre-Check Gate (In-RAM 0.2ms, Zero Reload) ─────────
+    location = /_alyan_geo_ban {
+        internal;
+        proxy_pass http://127.0.0.1:5669/geo-check;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Real-IP $client_real_ip;
+        proxy_connect_timeout 1s;
+        proxy_read_timeout 1s;
+    }
+
     # ─── Xray VLESS WebSocket ────────────────────────────────────────────────
     location /alyan-vless {
-        proxy_pass http://127.0.0.1:20001;
+        auth_request /_alyan_geo_ban;
+        proxy_pass http://127.0.0.1:20101;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -53,7 +92,8 @@ server {
 
     # ─── Xray VMess WebSocket ────────────────────────────────────────────────
     location /alyan-vmess {
-        proxy_pass http://127.0.0.1:20002;
+        auth_request /_alyan_geo_ban;
+        proxy_pass http://127.0.0.1:20102;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -69,7 +109,8 @@ server {
 
     # ─── Xray Trojan WebSocket ───────────────────────────────────────────────
     location /alyan-trojan {
-        proxy_pass http://127.0.0.1:20003;
+        auth_request /_alyan_geo_ban;
+        proxy_pass http://127.0.0.1:20103;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -85,7 +126,8 @@ server {
 
     # ─── Xray VLESS XHTTP ────────────────────────────────────────────────────
     location /alyan-xhttp {
-        proxy_pass http://127.0.0.1:20004;
+        auth_request /_alyan_geo_ban;
+        proxy_pass http://127.0.0.1:20104;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $client_real_ip;
@@ -99,6 +141,7 @@ server {
 
     # ─── Xray VLESS gRPC ─────────────────────────────────────────────────────
     location /alyan-vless-grpc {
+        auth_request /_alyan_geo_ban;
         grpc_pass grpc://127.0.0.1:20005;
         grpc_set_header X-Real-IP $client_real_ip;
         grpc_set_header X-Forwarded-For $client_real_ip;

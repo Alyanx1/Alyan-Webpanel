@@ -34,6 +34,7 @@ if (_ctl_dir / "banner_sync.py").exists():
 elif (INSTALL_DIR / "core").exists():
     sys.path.insert(0, str(INSTALL_DIR / "core"))
 import banner_sync
+import geo_db
 import qos_sync
 TPL_DIR = INSTALL_DIR / "templates"
 ETC_DIR = Path("/etc/alyan")
@@ -41,6 +42,7 @@ SSL_DIR = ETC_DIR / "ssl"
 VAR_DIR = Path("/var/lib/alyan")
 DB_PATH = VAR_DIR / "alyan.db"
 LIVE_SNAP = Path("/run/alyan-live.json")
+GEO_BAN_RUNTIME = Path("/run/alyan-geo-bans.json")
 SSL_CACHE = Path("/run/alyan-ssl-cache.json")
 BOT_CONF = ETC_DIR / "bot.json"
 MTPROTO_CONF = ETC_DIR / "mtproto.json"
@@ -212,6 +214,19 @@ def get_db() -> sqlite3.Connection:
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_sup_thread ON support_messages(thread_id, id);
+        CREATE TABLE IF NOT EXISTS geo_ban_logs (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            ip           TEXT NOT NULL UNIQUE,
+            cc           TEXT NOT NULL,
+            country      TEXT NOT NULL,
+            account      TEXT NOT NULL,
+            proto        TEXT NOT NULL,
+            hits         INTEGER NOT NULL DEFAULT 1,
+            created_at   INTEGER NOT NULL,
+            banned_until INTEGER NOT NULL,
+            status       TEXT NOT NULL DEFAULT 'active'
+        );
+        CREATE INDEX IF NOT EXISTS idx_geo_ban_until ON geo_ban_logs(banned_until, status);
         """
     )
     conn.execute("UPDATE admins SET scope = 'all' WHERE role = 'viewer';")
@@ -1129,6 +1144,10 @@ def render_all_configs(conn: sqlite3.Connection, reload_daemons: bool = False):
     sync_zivpn_config(conn, apply_service=reload_daemons)
     try:
         qos_sync.sync_qos(conn, force=True)
+    except Exception:
+        pass
+    try:
+        sync_geo_runtime_files(conn)
     except Exception:
         pass
 
@@ -2730,6 +2749,235 @@ def send_telegram_test(conn: sqlite3.Connection) -> dict:
     return {"ok": True, "sent": sent}
 
 
+DEFAULT_GEO_SECURITY = {
+    "enabled": False,
+    "ban_minutes": 30,
+    "allowed_countries": ["PK"],
+    "ssh_accounts": [],
+    "xray_uuids": [],
+}
+
+
+def get_geo_security_cfg(conn: sqlite3.Connection) -> dict:
+    raw = {}
+    try:
+        raw = json.loads(get_setting(conn, "geo_security_json", "{}"))
+    except Exception:
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    allowed_c = []
+    seen_c = set()
+    for c in (raw.get("allowed_countries") if isinstance(raw.get("allowed_countries"), list) else ["PK"]):
+        cc = str(c or "").strip().upper()
+        if cc in geo_db.COUNTRY_NAMES and cc not in seen_c:
+            seen_c.add(cc)
+            allowed_c.append(cc)
+    if not allowed_c and "allowed_countries" not in raw:
+        allowed_c = ["PK"]
+    ssh_accts = [str(x).strip() for x in (raw.get("ssh_accounts") or []) if str(x).strip()]
+    xray_ids = [str(x).strip() for x in (raw.get("xray_uuids") or []) if str(x).strip()]
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "ban_minutes": 30,
+        "allowed_countries": allowed_c,
+        "ssh_accounts": list(dict.fromkeys(ssh_accts)),
+        "xray_uuids": list(dict.fromkeys(xray_ids)),
+    }
+
+
+def sync_geo_nft(active_bans: dict[str, int], enabled: bool) -> None:
+    if not shutil.which("nft"):
+        return
+    try:
+        now_ts = int(time.time())
+        lines = [
+            "add table inet alyan_geo",
+            "add set inet alyan_geo ban_v4 { type ipv4_addr; flags timeout; }",
+            "add set inet alyan_geo ban_v6 { type ipv6_addr; flags timeout; }",
+            "add chain inet alyan_geo input { type filter hook input priority -150; policy accept; }",
+            "flush chain inet alyan_geo input",
+            "add rule inet alyan_geo input ip saddr @ban_v4 drop",
+            "add rule inet alyan_geo input ip6 saddr @ban_v6 drop",
+            "flush set inet alyan_geo ban_v4",
+            "flush set inet alyan_geo ban_v6",
+        ]
+        if enabled:
+            for ip_s, until_ts in active_bans.items():
+                rem = int(until_ts) - now_ts
+                if rem <= 1 or geo_db.is_trusted_cdn_ip(ip_s):
+                    continue
+                set_name = "ban_v6" if ":" in ip_s else "ban_v4"
+                lines.append(f"add element inet alyan_geo {set_name} {{ {ip_s} timeout {rem}s }}")
+        subprocess.run(["nft", "-f", "-"], input="\n".join(lines) + "\n", text=True, stderr=subprocess.DEVNULL, timeout=4)
+    except Exception:
+        pass
+
+
+def sync_geo_runtime_files(conn: sqlite3.Connection, update_nft: bool = True) -> dict:
+    cfg = get_geo_security_cfg(conn)
+    now_ts = int(time.time())
+    rows = conn.execute(
+        "SELECT ip, banned_until FROM geo_ban_logs WHERE status = 'active' AND banned_until > ?",
+        (now_ts,),
+    ).fetchall()
+    bans = {str(r["ip"]): int(r["banned_until"]) for r in rows if str(r["ip"])} if cfg["enabled"] else {}
+    payload = {
+        "enabled": bool(cfg["enabled"]),
+        "ban_minutes": int(cfg["ban_minutes"]),
+        "allowed_countries": cfg["allowed_countries"],
+        "ssh_accounts": cfg["ssh_accounts"],
+        "xray_uuids": cfg["xray_uuids"],
+        "bans": bans,
+        "updated_at": now_ts,
+    }
+    tmp = GEO_BAN_RUNTIME.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    os.chmod(tmp, 0o644)
+    tmp.replace(GEO_BAN_RUNTIME)
+    if update_nft:
+        sync_geo_nft(bans, bool(cfg["enabled"]))
+    return payload
+
+
+def geo_security_get(conn: sqlite3.Connection, actor_info: dict) -> dict:
+    if actor_info.get("role") == "viewer":
+        raise PermissionError("Viewer role cannot access Geo Security")
+    cfg = get_geo_security_cfg(conn)
+    now_ts = int(time.time())
+    protected_ssh = set(cfg["ssh_accounts"])
+    protected_xray = set(cfg["xray_uuids"])
+
+    ssh_rows = conn.execute("SELECT username, ip_limit, status, owner FROM ssh_users ORDER BY username COLLATE NOCASE ASC").fetchall()
+    xray_rows = conn.execute("SELECT uuid, username, proto, ip_limit, status, owner FROM xray_users ORDER BY username COLLATE NOCASE ASC").fetchall()
+    ssh_accounts = [
+        {
+            "name": r["username"],
+            "ip_limit": int(r["ip_limit"] or 0),
+            "status": r["status"],
+            "lock": r["username"] in protected_ssh,
+        }
+        for r in ssh_rows
+        if can_access_owner(actor_info, r["owner"])
+    ]
+    xray_accounts = [
+        {
+            "uuid": r["uuid"],
+            "name": r["username"],
+            "proto": str(r["proto"] or "vless").upper(),
+            "status": r["status"],
+            "lock": r["uuid"] in protected_xray,
+        }
+        for r in xray_rows
+        if can_access_owner(actor_info, r["owner"])
+    ]
+
+    ban_rows = conn.execute(
+        "SELECT id, ip, cc, country, account, proto, hits, created_at, banned_until, status "
+        "FROM geo_ban_logs ORDER BY (status='active' AND banned_until > ?) DESC, banned_until DESC, id DESC LIMIT 200",
+        (now_ts,),
+    ).fetchall()
+    bans = []
+    for r in ban_rows:
+        until_ts = int(r["banned_until"] or 0)
+        rem_sec = max(0, until_ts - now_ts) if r["status"] == "active" else 0
+        c_ts = int(r["created_at"] or 0)
+        at_str = dt.datetime.fromtimestamp(c_ts).strftime("%H:%M:%S") if c_ts > 0 else "--:--:--"
+        cc = str(r["cc"] or "")
+        bans.append(
+            {
+                "id": int(r["id"]),
+                "ip": str(r["ip"]),
+                "cc": cc,
+                "flag": geo_db.country_flag(cc),
+                "country": str(r["country"] or geo_db.country_name(cc)),
+                "account": str(r["account"] or ""),
+                "proto": str(r["proto"] or "SSH").upper(),
+                "hits": int(r["hits"] or 1),
+                "created_at": c_ts,
+                "banned_until": until_ts if rem_sec > 0 else 0,
+                "remaining_sec": rem_sec,
+                "active": bool(r["status"] == "active" and rem_sec > 0),
+                "status": "active" if (r["status"] == "active" and rem_sec > 0) else str(r["status"] or "expired"),
+                "at": at_str,
+            }
+        )
+    return {
+        "cfg": cfg,
+        "bans": bans,
+        "ssh_accounts": ssh_accounts,
+        "xray_accounts": xray_accounts,
+        "countries": geo_db.all_countries_list(),
+    }
+
+
+def geo_security_save(conn: sqlite3.Connection, actor_info: dict, payload: dict, ip: str = "local") -> dict:
+    if actor_info.get("role") != "super" and actor_info["username"] not in ("cli", "system"):
+        raise PermissionError("Only Super Admins may modify Geo Security settings")
+    cur = get_geo_security_cfg(conn)
+    if "enabled" in payload:
+        cur["enabled"] = bool(payload["enabled"])
+    if isinstance(payload.get("allowed_countries"), list):
+        clean_cc = []
+        seen = set()
+        for x in payload["allowed_countries"]:
+            cc = str(x or "").strip().upper()
+            if cc in geo_db.COUNTRY_NAMES and cc not in seen:
+                seen.add(cc)
+                clean_cc.append(cc)
+        if not clean_cc:
+            raise ValueError("Select at least 1 allowed country")
+        cur["allowed_countries"] = clean_cc
+    if isinstance(payload.get("ssh_accounts"), list):
+        valid_ssh = {r["username"] for r in conn.execute("SELECT username FROM ssh_users").fetchall()}
+        cur["ssh_accounts"] = [str(x).strip() for x in payload["ssh_accounts"] if str(x).strip() in valid_ssh]
+    if isinstance(payload.get("xray_uuids"), list):
+        valid_xray = {r["uuid"] for r in conn.execute("SELECT uuid FROM xray_users").fetchall()}
+        cur["xray_uuids"] = [str(x).strip() for x in payload["xray_uuids"] if str(x).strip() in valid_xray]
+    if cur["enabled"] and not cur["allowed_countries"]:
+        raise ValueError("Select at least 1 allowed country")
+
+    set_setting(conn, "geo_security_json", json.dumps(cur))
+    add_audit(
+        conn,
+        actor_info["username"],
+        "geo_security",
+        f"enabled={cur['enabled']} countries={len(cur['allowed_countries'])} ssh={len(cur['ssh_accounts'])} xray={len(cur['xray_uuids'])}",
+        ip,
+    )
+    conn.commit()
+    sync_geo_runtime_files(conn, update_nft=True)
+    return geo_security_get(conn, actor_info)
+
+
+def geo_ban_unban(conn: sqlite3.Connection, actor_info: dict, target_ip: str, ip: str = "local") -> dict:
+    if actor_info.get("role") != "super" and actor_info["username"] not in ("cli", "system"):
+        raise PermissionError("Only Super Admins may unban IPs")
+    norm = geo_db.normalize_ip(target_ip)
+    if not norm:
+        raise ValueError("Invalid IP address")
+    conn.execute("UPDATE geo_ban_logs SET status = 'unbanned', banned_until = 0 WHERE ip = ?", (norm,))
+    add_audit(conn, actor_info["username"], "geo_unban", norm, ip)
+    conn.commit()
+    sync_geo_runtime_files(conn, update_nft=True)
+    return geo_security_get(conn, actor_info)
+
+
+def geo_ban_clear(conn: sqlite3.Connection, actor_info: dict, mode: str = "expired", ip: str = "local") -> dict:
+    if actor_info.get("role") != "super" and actor_info["username"] not in ("cli", "system"):
+        raise PermissionError("Only Super Admins may clear ban logs")
+    now_ts = int(time.time())
+    if mode == "all":
+        conn.execute("DELETE FROM geo_ban_logs")
+        add_audit(conn, actor_info["username"], "geo_clear", "all", ip)
+    else:
+        conn.execute("DELETE FROM geo_ban_logs WHERE status != 'active' OR banned_until <= ?", (now_ts,))
+        add_audit(conn, actor_info["username"], "geo_clear", "expired", ip)
+    conn.commit()
+    sync_geo_runtime_files(conn, update_nft=True)
+    return geo_security_get(conn, actor_info)
+
+
 def init_system(conn: sqlite3.Connection, domain: str, panel_port: int, iface: str, pub_ip: str) -> dict:
     ETC_DIR.mkdir(parents=True, exist_ok=True)
     VAR_DIR.mkdir(parents=True, exist_ok=True)
@@ -3557,6 +3805,14 @@ def main():
 
     sub.add_parser("license-check")
     sub.add_parser("qos-sync")
+    sub.add_parser("geo-security-get")
+    p_gs = sub.add_parser("geo-security-save")
+    p_gs.add_argument("--json", required=True)
+    p_gu = sub.add_parser("geo-ban-unban")
+    p_gu.add_argument("--ip", required=True)
+    p_gc = sub.add_parser("geo-ban-clear")
+    p_gc.add_argument("--mode", choices=["expired", "all"], default="expired")
+    sub.add_parser("geo-sync")
 
     args = parser.parse_args()
 
@@ -3681,6 +3937,16 @@ def main():
             out = verify_master_password(conn, args.password, ip=cip)
         elif args.cmd == "2fa-decide":
             out = twofa_decide(args.nonce, args.decision)
+        elif args.cmd == "geo-security-get":
+            out = geo_security_get(conn, actor_info)
+        elif args.cmd == "geo-security-save":
+            out = geo_security_save(conn, actor_info, json.loads(args.json), ip=cip)
+        elif args.cmd == "geo-ban-unban":
+            out = geo_ban_unban(conn, actor_info, args.ip, ip=cip)
+        elif args.cmd == "geo-ban-clear":
+            out = geo_ban_clear(conn, actor_info, args.mode, ip=cip)
+        elif args.cmd == "geo-sync":
+            out = sync_geo_runtime_files(conn, update_nft=True)
         else:
             raise ValueError(f"Unhandled subcommand: {args.cmd}")
 

@@ -25,7 +25,12 @@ DYNAMIC_SSH_PORT = int(os.environ.get("ALYAN_SSH_DYNAMIC_PORT", "2222"))
 BANNER_MODE_FILE = Path("/run/alyan-banner-mode")
 ALYAN_SSHD_CONF = Path("/etc/alyan/alyan_sshd_config")
 STATE_FILE = Path("/run/alyan-wsd-sessions.json")
+GEO_BAN_FILE = Path("/run/alyan-geo-bans.json")
+XRAY_RELAY_PORTS = {20101: 20001, 20102: 20002, 20103: 20003, 20104: 20004}
+XRAY_CTRL_PORT = int(os.environ.get("ALYAN_XRAY_CTRL_PORT", "20100"))
 _MODE_CACHE = {"ts": 0.0, "port": DYNAMIC_SSH_PORT}
+_BAN_CACHE = {"mtime_ns": 0, "checked_mono": 0.0, "enabled": False, "bans": {}}
+XRAY_CONNS: dict[str, set[tuple[asyncio.StreamWriter, asyncio.StreamWriter]]] = {}
 
 
 def resolve_ssh_target_port() -> int:
@@ -102,6 +107,33 @@ CF_NETWORKS = [
 
 ACTIVE_SESSIONS = {}
 RECENT_CLOSED = {}
+
+
+def is_ip_banned(ip_str: str) -> bool:
+    norm = normalize_ip(ip_str)
+    if not norm or is_trusted_cdn(norm):
+        return False
+    now_mono = time.monotonic()
+    if now_mono - _BAN_CACHE["checked_mono"] >= 0.4:
+        _BAN_CACHE["checked_mono"] = now_mono
+        try:
+            st = GEO_BAN_FILE.stat()
+            if st.st_mtime_ns != _BAN_CACHE["mtime_ns"]:
+                raw = json.loads(GEO_BAN_FILE.read_text(encoding="utf-8"))
+                _BAN_CACHE["mtime_ns"] = st.st_mtime_ns
+                _BAN_CACHE["enabled"] = bool(raw.get("enabled", False))
+                _BAN_CACHE["bans"] = raw.get("bans") or {}
+        except FileNotFoundError:
+            _BAN_CACHE["enabled"] = False
+            _BAN_CACHE["bans"] = {}
+        except Exception:
+            pass
+    if not _BAN_CACHE["enabled"]:
+        return False
+    until = _BAN_CACHE["bans"].get(norm)
+    if not until:
+        return False
+    return float(until) > time.time()
 
 
 def normalize_ip(raw: str) -> str | None:
@@ -291,7 +323,8 @@ async def handle_client(c_reader: asyncio.StreamReader, c_writer: asyncio.Stream
                 except asyncio.TimeoutError:
                     break
 
-        # Extract Real Visitor/SIM Client IP (Option 1) & Custom Target Headers
+        # Extract Real Visitor/SIM Client IP (anti-spoof: CDN header trusted ONLY behind trusted CDN)
+        via_cdn = is_trusted_cdn(real_ip)
         if b"\r\n" in payload and not payload.startswith(b"SSH-"):
             hdr_text = payload.split(b"\r\n\r\n", 1)[0].decode("latin1", errors="ignore")
             hdr_map = {}
@@ -301,19 +334,7 @@ async def handle_client(c_reader: asyncio.StreamReader, c_writer: asyncio.Stream
                     hdr_map[k.strip().lower()] = v.strip()
 
             target_cand = None
-            # 1. Custom injector headers (if passed)
-            for hk in ("x-target", "x-edge-ip", "x-real-host", "x-forwarded-host", "x-host"):
-                if hk in hdr_map:
-                    raw_val = hdr_map[hk]
-                    if ":" in raw_val and not raw_val.startswith("["):
-                        raw_val = raw_val.split(":", 1)[0]
-                    cand = normalize_ip(raw_val.split(",")[0].strip())
-                    if cand and cand not in ("127.0.0.1", "::1"):
-                        target_cand = cand
-                        break
-
-            # 2. Real Visitor / SIM Client IP from Cloudflare, CloudFront, BunnyCDN, etc.
-            if not target_cand and (is_trusted_cdn(real_ip) or p_ip):
+            if via_cdn:
                 for hk in ("cf-connecting-ip", "cloudfront-viewer-address", "true-client-ip", "b-cdn-viewer-address", "x-forwarded-for", "x-real-ip"):
                     if hk in hdr_map:
                         raw_val = hdr_map[hk]
@@ -326,6 +347,12 @@ async def handle_client(c_reader: asyncio.StreamReader, c_writer: asyncio.Stream
 
             if target_cand:
                 real_ip = target_cand
+
+        if is_ip_banned(real_ip):
+            c_writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await c_writer.drain()
+            c_writer.close()
+            return
 
         needs_101, tail = strip_ws_headers(payload)
         if needs_101:
@@ -391,6 +418,111 @@ async def handle_client(c_reader: asyncio.StreamReader, c_writer: asyncio.Stream
             flush_state_now()
 
 
+async def handle_xray_relay(c_reader: asyncio.StreamReader, c_writer: asyncio.StreamWriter, target_port: int):
+    tune_socket(c_writer)
+    real_ip = "127.0.0.1"
+    pair = None
+    try:
+        payload = await asyncio.wait_for(c_reader.read(16384), timeout=10.0)
+        if not payload:
+            c_writer.close()
+            return
+        while b"\r\n\r\n" not in payload and len(payload) < 16384:
+            more = await asyncio.wait_for(c_reader.read(4096), timeout=3.0)
+            if not more:
+                break
+            payload += more
+
+        if b"\r\n" in payload:
+            hdr_text = payload.split(b"\r\n\r\n", 1)[0].decode("latin1", errors="ignore")
+            hdr_map = {}
+            for line in hdr_text.splitlines()[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    hdr_map[k.strip().lower()] = v.strip()
+            for hk in ("x-real-ip", "cf-connecting-ip", "x-forwarded-for"):
+                if hk in hdr_map:
+                    raw_val = hdr_map[hk]
+                    if ":" in raw_val and not raw_val.startswith("["):
+                        raw_val = raw_val.split(":", 1)[0]
+                    cand = normalize_ip(raw_val.split(",")[0].strip())
+                    if cand and cand not in ("127.0.0.1", "::1"):
+                        real_ip = cand
+                        break
+
+        if real_ip != "127.0.0.1" and is_ip_banned(real_ip):
+            c_writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await c_writer.drain()
+            c_writer.close()
+            return
+
+        s_reader, s_writer = await asyncio.wait_for(
+            asyncio.open_connection("127.0.0.1", target_port, limit=262144),
+            timeout=6.0,
+        )
+        tune_socket(s_writer)
+        pair = (c_writer, s_writer)
+        XRAY_CONNS.setdefault(real_ip, set()).add(pair)
+        s_writer.write(payload)
+        await s_writer.drain()
+
+        dummy_stat = {"rx": 1, "tx": 0}
+        await asyncio.gather(
+            pipe_stream(c_reader, s_writer, dummy_stat, "rx"),
+            pipe_stream(s_reader, c_writer, dummy_stat, "tx"),
+        )
+    except Exception:
+        try:
+            c_writer.close()
+        except Exception:
+            pass
+    finally:
+        if pair is not None:
+            bucket = XRAY_CONNS.get(real_ip)
+            if bucket is not None:
+                bucket.discard(pair)
+                if not bucket:
+                    XRAY_CONNS.pop(real_ip, None)
+
+
+async def handle_xray_ctrl(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    try:
+        raw = await asyncio.wait_for(reader.read(4096), timeout=2.0)
+        head, _, body = raw.partition(b"\r\n\r\n")
+        req_line = head.splitlines()[0].decode("latin1", errors="ignore") if head else ""
+        kicked = 0
+        if "POST " in req_line and "/kick" in req_line:
+            data = json.loads(body.decode("utf-8", errors="ignore") or "{}")
+            ips = data.get("ips") if isinstance(data.get("ips"), list) else ([data.get("ip")] if data.get("ip") else [])
+            for raw_ip in ips:
+                ip_k = normalize_ip(str(raw_ip or ""))
+                if not ip_k or is_trusted_cdn(ip_k):
+                    continue
+                pairs = list(XRAY_CONNS.pop(ip_k, ()))
+                for cw, sw in pairs:
+                    for w in (cw, sw):
+                        try:
+                            w.close()
+                        except Exception:
+                            pass
+                    kicked += 1
+        resp = json.dumps({"ok": True, "kicked": kicked}).encode("utf-8")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+            + str(len(resp)).encode()
+            + b"\r\nConnection: close\r\n\r\n"
+            + resp
+        )
+        await writer.drain()
+    except Exception:
+        pass
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
 async def flush_sessions_loop():
     while True:
         flush_state_now()
@@ -398,6 +530,7 @@ async def flush_sessions_loop():
 
 
 async def main():
+    servers = []
     server = await asyncio.start_server(
         handle_client,
         LISTEN_HOST,
@@ -405,9 +538,27 @@ async def main():
         backlog=8192,
         limit=262144,
     )
+    servers.append(server)
+    for lport, tport in XRAY_RELAY_PORTS.items():
+        try:
+            xsrv = await asyncio.start_server(
+                lambda r, w, tp=tport: handle_xray_relay(r, w, tp),
+                "127.0.0.1",
+                lport,
+                backlog=4096,
+                limit=262144,
+            )
+            servers.append(xsrv)
+        except Exception:
+            pass
+    try:
+        csrv = await asyncio.start_server(handle_xray_ctrl, "127.0.0.1", XRAY_CTRL_PORT, backlog=128)
+        servers.append(csrv)
+    except Exception:
+        pass
+
     asyncio.create_task(flush_sessions_loop())
-    async with server:
-        await server.serve_forever()
+    await asyncio.gather(*(s.serve_forever() for s in servers))
 
 
 if __name__ == "__main__":

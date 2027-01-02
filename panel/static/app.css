@@ -1043,3 +1043,113 @@ td { padding: 11px 14px; border-top: 1px solid var(--line); font-family: var(--f
   .ip-geo-chip { padding: 4px 9px; font-size: 11px; gap: 5px; }
   .ip-geo-chip .ip-co { font-size: 10.5px; }
 }
+
+/* ─── Security Geo-Firewall Bay (Desktop Table + Mobile Cards · Zero Jitter) ─── */
+.ico-sec .sec-ring { transform-origin: 12px 12px; animation: engPulse 2.4s ease-in-out infinite; }
+.sec-guard-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 13px 16px; border-radius: 15px; margin-bottom: 14px;
+  background: linear-gradient(90deg, rgba(255, 45, 25, .10), rgba(255, 130, 20, .06));
+  border: 1px solid rgba(255, 85, 25, .34);
+  contain: layout style;
+}
+.sec-guard-l { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
+.sec-guard-ic {
+  width: 38px; height: 38px; flex: none; border-radius: 11px; display: grid; place-items: center;
+  background: rgba(255, 90, 0, .14); border: 1px solid rgba(255, 110, 30, .42); color: var(--amber);
+}
+.sec-guard-ic svg { width: 19px; height: 19px; }
+.sec-guard-l b { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font: 700 14px var(--f-display); letter-spacing: .04em; }
+.sec-guard-l .sec-desc { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.sec-guard-r { display: flex; align-items: center; gap: 10px; flex: none; }
+
+.sec-sel-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 11px; align-items: center; }
+.sec-sel-tag {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+  background: rgba(255, 176, 0, .12); border: 1px solid rgba(255, 176, 0, .42); color: var(--gold);
+  font: 600 11.5px var(--f-mono);
+}
+.sec-sel-tag button { color: #ff8e8e; font-weight: 700; padding: 0 2px; line-height: 1; }
+
+.sec-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.sec-toolbar-btns { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+
+.sec-country-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 8px; padding: 2px; contain: layout style;
+}
+.sec-c-item {
+  display: flex; align-items: center; gap: 9px; padding: 9px 11px; border-radius: 12px;
+  background: #0c0c12; border: 1px solid var(--line); text-align: left; min-width: 0;
+  transition: border-color .14s ease, background .14s ease;
+}
+.sec-c-item:hover { border-color: rgba(255, 120, 40, .45); background: rgba(255, 90, 0, .06); }
+.sec-c-item.on {
+  background: linear-gradient(135deg, rgba(255, 176, 0, .14), rgba(255, 90, 0, .10));
+  border-color: rgba(255, 176, 0, .58);
+}
+.sec-chk {
+  width: 17px; height: 17px; border-radius: 5px; flex: none; display: grid; place-items: center;
+  border: 1.5px solid var(--line-2); background: #07070b; font-size: 11px; font-weight: 700; color: transparent;
+}
+.on .sec-chk { background: var(--flame); border-color: transparent; color: #160400; }
+.sec-c-flag { font-size: 17px; line-height: 1; flex: none; }
+.sec-c-meta { min-width: 0; flex: 1; }
+.sec-c-name { display: block; font: 600 12px var(--f-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sec-c-code { font: 500 10.5px var(--f-mono); color: var(--dim); }
+.sec-c-item.on .sec-c-code { color: var(--amber); }
+
+.sec-ban-cards { display: none; gap: 8px; contain: layout style; }
+.sec-ban-card {
+  padding: 10px 11px; border-radius: 12px; background: #0b0b11; border: 1px solid var(--line);
+  display: grid; gap: 7px; contain: layout style;
+}
+.sec-ban-card.live {
+  border-color: rgba(255, 55, 45, .34);
+  background: linear-gradient(135deg, rgba(255, 35, 30, .08), rgba(14, 13, 20, .96));
+}
+.sec-ban-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sec-ban-who { display: flex; align-items: center; gap: 7px; min-width: 0; flex-wrap: wrap; }
+.sec-ban-who b { font: 700 12.5px var(--f-mono); color: var(--text); }
+.sec-ban-co { font: 600 11.5px var(--f-body); color: var(--gold); }
+.sec-ban-mid { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.sec-ban-bot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font: 500 10.5px var(--f-mono); color: var(--dim); }
+
+.sec-acct-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.sec-acct-box {
+  background: #0a0a0f; border: 1px solid var(--line); border-radius: 14px;
+  padding: 12px; display: grid; gap: 10px; align-content: start; contain: layout style;
+}
+.sec-acct-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.sec-acct-h b { font: 700 12px var(--f-display); letter-spacing: .14em; text-transform: uppercase; color: var(--gold); display: flex; align-items: center; gap: 7px; }
+.sec-acct-list {
+  display: grid; gap: 7px; max-height: 280px; overflow-y: auto;
+  -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain;
+}
+.sec-acct-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 11px; border-radius: 11px; background: #101018; border: 1px solid var(--line); text-align: left;
+}
+.sec-acct-row.on { border-color: rgba(255, 160, 20, .62); background: linear-gradient(90deg, rgba(255, 50, 20, .12), rgba(255, 170, 0, .08)); }
+.sec-acct-l { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.sec-acct-name { display: block; font: 600 13px var(--f-body); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sec-acct-sub { display: block; font: 500 10.5px var(--f-mono); color: var(--dim); }
+
+@media (max-width: 719px) {
+  .sec-guard-bar { padding: 12px; gap: 10px; flex-wrap: nowrap; }
+  .sec-guard-ic { width: 34px; height: 34px; }
+  .sec-guard-l b { font-size: 13px; }
+  .sec-guard-l .sec-desc { font-size: 11px; }
+  .sec-guard-r { flex-direction: column; align-items: flex-end; gap: 4px; }
+  .sec-toolbar { display: grid; gap: 8px; }
+  .sec-toolbar .search { min-width: 0; width: 100%; }
+  .sec-toolbar-btns { justify-content: space-between; width: 100%; }
+  .sec-country-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .sec-c-item { padding: 8px; gap: 7px; }
+  .sec-c-flag { font-size: 16px; }
+  .sec-c-name { font-size: 11.5px; }
+  .sec-c-code { font-size: 9.5px; }
+  .sec-tbl-wrap { display: none; }
+  .sec-ban-cards { display: grid; }
+  .sec-acct-cols { grid-template-columns: 1fr; gap: 10px; }
+}

@@ -34,6 +34,7 @@ python3 -m venv "$BUILD_VENV"
 
 echo "[2/5] Staging Python modules (no .py will ship in final bundle)..."
 cp -f "${ROOT_DIR}/core/banner_sync.py" "${WORK_DIR}/src/banner_sync.py"
+cp -f "${ROOT_DIR}/core/geo_db.py" "${WORK_DIR}/src/geo_db.py"
 cp -f "${ROOT_DIR}/core/qos_sync.py" "${WORK_DIR}/src/qos_sync.py"
 cp -f "${ROOT_DIR}/core/license_guard.py" "${WORK_DIR}/src/license_guard.py"
 cp -f "${ROOT_DIR}/core/alyan-ctl" "${WORK_DIR}/src/alyan_ctl.py"
@@ -50,6 +51,7 @@ echo "[3/5] Compiling unified native ELF runtime with Nuitka (${ARCH_TAG})..."
   --assume-yes-for-downloads \
   --python-flag=-O \
   --include-module=banner_sync \
+  --include-module=geo_db \
   --include-module=qos_sync \
   --include-module=license_guard \
   --include-module=alyan_ctl \
@@ -107,6 +109,7 @@ NODE_PATH="${WORK_DIR}/node_tools/node_modules" node "${ROOT_DIR}/scripts/obfusc
 
 echo "[5/5] Packaging templates, systemd units & installer (${ARCH_TAG})..."
 cp -f "${ROOT_DIR}/templates/"*.tpl "${WORK_DIR}/pkg/templates/"
+cp -f "${ROOT_DIR}/core/geoip.bin.gz" "${WORK_DIR}/pkg/core/geoip.bin.gz"
 cp -f "${ROOT_DIR}/services/systemd/"*.service "${WORK_DIR}/pkg/services/systemd/"
 cp -f "${ROOT_DIR}/cli/menu.sh" "${WORK_DIR}/pkg/cli/menu.sh"
 cp -f "${ROOT_DIR}/install.sh" "${WORK_DIR}/pkg/install.sh"

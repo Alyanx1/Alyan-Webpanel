@@ -99,6 +99,13 @@
       <path d="M4.8 18.2A9.5 9.5 0 0 1 4.8 5.8M19.2 5.8a9.5 9.5 0 0 1 0 12.4"/>
       <path d="M8.1 15.2a5.2 5.2 0 0 1 0-6.4M15.9 8.8a5.2 5.2 0 0 1 0 6.4"/>
       <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+    </svg>`,
+
+    // 12. Security: Animated Geo-Firewall shield & radar lock
+    security: `<svg viewBox="0 0 24 24" class="ico-sec" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path fill="currentColor" fill-opacity=".14" d="M12 2.4l7.6 3.5v5.6c0 5.1-3.2 8.8-7.6 9.9-4.4-1.1-7.6-4.8-7.6-9.9V5.9L12 2.4z"/>
+      <circle class="sec-ring" cx="12" cy="11.5" r="3.4"/>
+      <circle cx="12" cy="11.5" r="1.2" fill="currentColor" stroke="none"/>
     </svg>`
   };
 
@@ -116,6 +123,7 @@
     list: NAV_ICONS.list,
     chat: NAV_ICONS.chat,
     zivpn: NAV_ICONS.zivpn,
+    security: NAV_ICONS.security,
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 5v14M5 12h14"/></svg>',
     copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
@@ -1081,7 +1089,7 @@
   /* ─── UI Shell & Helpers ─── */
   const STATE = {
     bay: 'core', me: null, cfg: null, searchSsh: '', searchXray: '', searchMtp: '', searchZivpn: '', searchAudit: '',
-    xrayProto: 'vless', ipGeoFilter: {}, timer: null, navToken: 0, navAbort: null,
+    xrayProto: 'vless', ipGeoFilter: {}, timer: null, secTimer: null, navToken: 0, navAbort: null,
     isAlive: (tok, bay) => tok === STATE.navToken && bay === STATE.bay
   };
 
@@ -1356,6 +1364,8 @@
     const roleEl = $('#meRole');
     roleEl.textContent = STATE.me.role.toUpperCase();
     roleEl.className = `role ${STATE.me.role}`;
+    const secNav = $('#sbNav .sb-item[data-go="security"]');
+    if (secNav) secNav.hidden = STATE.me.role === 'viewer';
   }
 
   function setBayHead(kicker, title, desc, actionsHtml = '') {
@@ -1381,6 +1391,8 @@
     STATE.bay = bay;
     clearInterval(STATE.timer);
     STATE.timer = null;
+    clearInterval(STATE.secTimer);
+    STATE.secTimer = null;
     const lf = $('#launcherFire');
     if (lf && lf._stopFire) { try { lf._stopFire(); } catch {} }
     toggleMobileSidebar(false);
@@ -1397,6 +1409,7 @@
       engine: renderEngine,
       telemetry: renderTelemetry,
       forge: renderForge,
+      security: renderSecurity,
       admins: renderAdmins,
       signals: renderSignals,
       audit: renderAudit,
@@ -4090,6 +4103,443 @@
     }, 2000);
   }
 
+  /* ═════════════════════ 9b. SECURITY (Geo-Country Lock · 30m Ban Firewall) ═════════════════════ */
+  async function renderSecurity(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
+    const isViewer = STATE.me && STATE.me.role === 'viewer';
+    const isSuper = STATE.me && STATE.me.role === 'super';
+    if (isViewer) {
+      setBayHead('FIREWALL · GEO-LOCK GUARD', 'Security', 'Restricted to Admin accounts');
+      mountViewHtml(`<section class="mod"><div class="empty"><p>Viewer accounts cannot access Security firewall settings.</p></div></section>`);
+      return;
+    }
+
+    let data = await api('/security', sig ? { signal: sig } : {});
+    if (!STATE.isAlive(tok, 'security')) return;
+
+    let countries = data.countries || [];
+    const countryMap = new Map(countries.map(c => [c.cc, c]));
+    let cfg = data.cfg || { enabled: false, allowed_countries: ['PK'], ssh_accounts: [], xray_uuids: [] };
+    let bans = data.bans || [];
+    let sshAccts = data.ssh_accounts || [];
+    let xrayAccts = data.xray_accounts || [];
+
+    const draftCountries = new Set(cfg.allowed_countries || ['PK']);
+    const draftSsh = new Set(cfg.ssh_accounts || []);
+    const draftXray = new Set(cfg.xray_uuids || []);
+    let countryFilter = 'all';
+    let showAllCountries = false;
+    let countryQuery = '';
+    let acctQuery = '';
+    let secBusy = false;
+    let secTouching = false;
+    let touchTimer = null;
+
+    setBayHead(
+      'FIREWALL · GEO-LOCK GUARD',
+      'Security',
+      'Out-of-country auto-kick (1–2s), 30m edge ban logs & per-account SSH/Xray lock',
+      `<div class="chips" id="secSumPills"></div>`
+    );
+
+    mountViewHtml(`
+      <div class="sec-guard-bar" id="secGuardBar">
+        <div class="sec-guard-l">
+          <div class="sec-guard-ic">${ic('security')}</div>
+          <div>
+            <b>Geo-Country Auto-Kick Guard <span class="pill" id="secGuardPill"></span></b>
+            <span class="sec-desc">Protected SSH &amp; Xray accounts reject non-allowed countries in 1–2s + 30m ban (0 disruption to allowed users)</span>
+          </div>
+        </div>
+        <div class="sec-guard-r">
+          <span class="pill">Ban: 30 min</span>
+          <button class="switch ${cfg.enabled ? 'on' : ''}" id="secMasterToggle" type="button" ${isSuper ? '' : 'disabled'}></button>
+        </div>
+      </div>
+
+      <section class="mod" style="margin-bottom:14px">
+        <div class="mod-h">
+          <h3>${ic('globe')}<span>Allowed Countries (Whitelist)</span></h3>
+          <span class="sub">Ticked = Allowed · Unticked = Auto-Blocked</span>
+        </div>
+        <div class="sec-sel-strip" id="secSelStrip"></div>
+        <div class="sec-toolbar">
+          <label class="search">
+            ${ic('search')}
+            <input id="secCountrySearch" placeholder="Search country name or code (Pakistan, PK, Morocco, Saudi…)" autocomplete="off" />
+          </label>
+          <div class="sec-toolbar-btns">
+            <div class="chips">
+              <button class="chip-btn on" id="secFilterAll" type="button">All</button>
+              <button class="chip-btn" id="secFilterSel" type="button">Ticked Only</button>
+            </div>
+            <button class="btn sm btn-flame" id="btnSecSaveCountries" type="button" ${isSuper ? '' : 'disabled'}>${ic('check')}<span>Save Countries</span></button>
+          </div>
+        </div>
+        <div id="secCountryHost"></div>
+      </section>
+
+      <section class="mod" style="margin-bottom:14px">
+        <div class="mod-h">
+          <h3>${ic('alert')}<span>Blocked IPs &amp; 30-Min Ban Logs</span></h3>
+          <div class="chips">
+            <button class="btn sm" id="btnSecClearExp" type="button" ${isSuper ? '' : 'disabled'}>Clear Expired</button>
+            <button class="btn sm btn-danger" id="btnSecClearAll" type="button" ${isSuper ? '' : 'disabled'}>Clear Logs</button>
+          </div>
+        </div>
+        <div id="secBanHost"></div>
+      </section>
+
+      <section class="mod">
+        <div class="mod-h">
+          <h3>${ic('lock')}<span>Protected Accounts (Apply Geo-Lock)</span></h3>
+          <button class="btn sm btn-flame" id="btnSecSaveAccts" type="button" ${isSuper ? '' : 'disabled'}>${ic('check')}<span>Save Accounts</span></button>
+        </div>
+        <div class="sec-toolbar" style="margin-bottom:10px">
+          <label class="search">
+            ${ic('search')}
+            <input id="secAcctSearch" placeholder="Search SSH or Xray account name…" autocomplete="off" />
+          </label>
+        </div>
+        <div id="secAcctHost"></div>
+      </section>
+    `);
+
+    const fmtRem = (untilTs) => {
+      const rem = Math.max(0, Number(untilTs || 0) - Math.floor(Date.now() / 1000));
+      if (rem <= 0) return 'Expired';
+      const m = Math.floor(rem / 60), s = rem % 60;
+      return `${m}m ${String(s).padStart(2, '0')}s left`;
+    };
+
+    const paintHeader = () => {
+      const activeBans = bans.filter(b => b.active && b.banned_until > Math.floor(Date.now() / 1000)).length;
+      const pills = $('#secSumPills');
+      if (pills) {
+        pills.innerHTML = `
+          <span class="pill lit">Allowed: ${draftCountries.size}</span>
+          <span class="pill ember">Protected: ${draftSsh.size + draftXray.size}</span>
+          <span class="pill fire">Bans: ${activeBans}</span>`;
+      }
+      const sw = $('#secMasterToggle'), gp = $('#secGuardPill');
+      if (sw) sw.classList.toggle('on', !!cfg.enabled);
+      if (gp) {
+        gp.className = `pill ${cfg.enabled ? 'lit' : 'fire'}`;
+        gp.innerHTML = `<span class="dot ${cfg.enabled ? 'lit' : 'fire'}"></span>${cfg.enabled ? 'ACTIVE' : 'PAUSED'}`;
+      }
+    };
+
+    const paintCountries = () => {
+      const strip = $('#secSelStrip');
+      if (strip) {
+        strip.innerHTML = draftCountries.size
+          ? [...draftCountries].map(cc => {
+              const info = countryMap.get(cc) || { flag: '🌐', name: cc };
+              return `<span class="sec-sel-tag">${esc(info.flag)} ${esc(info.name)} (${esc(cc)}) <button type="button" data-unpick="${esc(cc)}">×</button></span>`;
+            }).join('')
+          : `<span class="pill fire">Select at least 1 country</span>`;
+        $$('[data-unpick]', strip).forEach(b => {
+          b.onclick = () => {
+            if (!isSuper) return toast('Only Super Admins can modify countries', 'err');
+            if (draftCountries.size <= 1) return toast('Kam az kam 1 country allowed rakhna zaroori ha', 'err');
+            draftCountries.delete(b.dataset.unpick);
+            paintCountries();
+            paintHeader();
+          };
+        });
+      }
+
+      const q = countryQuery.trim().toLowerCase();
+      const sorted = countries
+        .filter(c => {
+          if (countryFilter === 'selected' && !draftCountries.has(c.cc)) return false;
+          if (!q) return true;
+          return c.name.toLowerCase().includes(q) || c.cc.toLowerCase().includes(q);
+        })
+        .sort((a, b) => (draftCountries.has(b.cc) - draftCountries.has(a.cc)) || a.name.localeCompare(b.name));
+
+      const shouldSlice = !q && countryFilter === 'all' && !showAllCountries && sorted.length > 24;
+      const visible = shouldSlice ? sorted.slice(0, 24) : sorted;
+      const gridHtml = visible.length
+        ? `<div class="sec-country-grid">${visible.map(c => {
+            const on = draftCountries.has(c.cc);
+            return `<button type="button" class="sec-c-item ${on ? 'on' : ''}" data-sec-cc="${esc(c.cc)}">
+              <span class="sec-chk">${on ? '✓' : ''}</span>
+              <span class="sec-c-flag">${esc(c.flag)}</span>
+              <span class="sec-c-meta"><span class="sec-c-name">${esc(c.name)}</span><span class="sec-c-code">${esc(c.cc)} · ${on ? 'ALLOW' : 'BLOCK'}</span></span>
+            </button>`;
+          }).join('')}</div>` +
+          (sorted.length > 24 && !q && countryFilter === 'all'
+            ? `<div class="chips" style="justify-content:center;padding-top:10px"><button type="button" class="btn sm" id="btnSecMoreCountries">${showAllCountries ? 'Show Compact (24)' : `Show All (${sorted.length} Countries)`}</button></div>`
+            : '')
+        : `<div class="empty" style="padding:14px"><p>No country matched "${esc(q)}"</p></div>`;
+
+      const host = $('#secCountryHost');
+      const cKey = `${q}|${countryFilter}|${showAllCountries}|${[...draftCountries].sort().join(',')}`;
+      if (patchHtmlKeepScroll(host, gridHtml, cKey)) {
+        $$('[data-sec-cc]', host).forEach(b => {
+          b.onclick = () => {
+            if (!isSuper) return toast('Only Super Admins can modify countries', 'err');
+            const cc = b.dataset.secCc;
+            if (draftCountries.has(cc)) {
+              if (draftCountries.size <= 1) return toast('Kam az kam 1 country allowed honi chahiye', 'err');
+              draftCountries.delete(cc);
+            } else {
+              draftCountries.add(cc);
+            }
+            paintCountries();
+            paintHeader();
+          };
+        });
+        const moreBtn = $('#btnSecMoreCountries', host);
+        if (moreBtn) moreBtn.onclick = () => { showAllCountries = !showAllCountries; paintCountries(); };
+      }
+    };
+
+    const paintBans = () => {
+      const host = $('#secBanHost');
+      if (!host) return;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const bKey = bans.map(b => `${b.ip}:${b.hits}:${b.status}:${b.banned_until}:${b.account}:${b.at}`).join('|');
+      let html;
+      if (!bans.length) {
+        html = `<div class="empty" style="padding:18px"><p>No blocked foreign IPs yet — allowed traffic is clean.</p></div>`;
+      } else {
+        const cardsHtml = `<div class="sec-ban-cards">${bans.map(b => {
+          const live = b.active && b.banned_until > nowSec;
+          return `<div class="sec-ban-card ${live ? 'live' : ''}">
+            <div class="sec-ban-top">
+              <div class="sec-ban-who"><span>${esc(b.flag)}</span><span class="sec-ban-co">${esc(b.country)}</span><b>${esc(b.ip)}</b></div>
+              ${live && isSuper ? `<button class="btn sm" data-unban="${esc(b.ip)}" type="button">Unban</button>` : `<span class="pill">${live ? 'Banned' : esc(b.status)}</span>`}
+            </div>
+            <div class="sec-ban-mid">
+              <span class="pill ${b.proto === 'SSH' ? 'lit' : 'ember'}">${esc(b.proto)} · ${esc(b.account)}</span>
+              ${live ? `<span class="pill fire"><span class="dot fire"></span><span class="sec-rem" data-until="${b.banned_until}">${fmtRem(b.banned_until)}</span></span>` : `<span class="pill">${b.status === 'unbanned' ? 'Unbanned' : 'Expired'}</span>`}
+            </div>
+            <div class="sec-ban-bot"><span>At: ${esc(b.at)}</span><span>Hits: ${b.hits}×</span></div>
+          </div>`;
+        }).join('')}</div>`;
+
+        const tblHtml = `<div class="tbl-wrap sec-tbl-wrap"><table>
+          <thead><tr><th>Country</th><th>Blocked IP</th><th>Account</th><th>Hits</th><th>Ban Status</th><th>Blocked At</th><th>Action</th></tr></thead>
+          <tbody>${bans.map(b => {
+            const live = b.active && b.banned_until > nowSec;
+            return `<tr>
+              <td>${esc(b.flag)} ${esc(b.country)}</td>
+              <td>${esc(b.ip)}</td>
+              <td><span class="pill ${b.proto === 'SSH' ? 'lit' : 'ember'}">${esc(b.proto)} · ${esc(b.account)}</span></td>
+              <td>${b.hits}×</td>
+              <td>${live ? `<span class="pill fire"><span class="dot fire"></span>30m Ban · <span class="sec-rem" data-until="${b.banned_until}">${fmtRem(b.banned_until)}</span></span>` : `<span class="pill">${b.status === 'unbanned' ? 'Unbanned' : 'Expired'}</span>`}</td>
+              <td class="dim">${esc(b.at)}</td>
+              <td>${live && isSuper ? `<button class="btn sm" data-unban="${esc(b.ip)}" type="button">Unban</button>` : '<span class="dim">—</span>'}</td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table></div>`;
+        html = cardsHtml + tblHtml;
+      }
+
+      if (patchHtmlKeepScroll(host, html, bKey)) {
+        $$('[data-unban]', host).forEach(btn => {
+          btn.onclick = async () => {
+            btn.disabled = true;
+            try {
+              const res = await api('/security/unban', { method: 'POST', body: { ip: btn.dataset.unban } });
+              bans = res.bans || [];
+              toast(`Unbanned ${btn.dataset.unban}`);
+              paintBans();
+              paintHeader();
+            } catch (err) {
+              toast(err.message || 'Unban failed', 'err');
+              btn.disabled = false;
+            }
+          };
+        });
+      }
+      paintHeader();
+    };
+
+    const paintAccts = () => {
+      const host = $('#secAcctHost');
+      if (!host) return;
+      const q = acctQuery.trim().toLowerCase();
+      const sVis = sshAccts.filter(a => !q || a.name.toLowerCase().includes(q));
+      const xVis = xrayAccts.filter(a => !q || a.name.toLowerCase().includes(q) || a.proto.toLowerCase().includes(q));
+      const aKey = `${q}|${sshAccts.map(a => `${a.name}:${a.online}`).join(',')}|${xrayAccts.map(a => `${a.uuid}:${a.online}`).join(',')}|${[...draftSsh].sort().join(',')}|${[...draftXray].sort().join(',')}`;
+
+      const html = `<div class="sec-acct-cols">
+        <div class="sec-acct-box">
+          <div class="sec-acct-h">
+            <b>SSH Accounts <span class="pill lit">${draftSsh.size}/${sshAccts.length}</span></b>
+            <div class="chips">
+              <button class="chip-btn" id="secSshAll" type="button" ${isSuper ? '' : 'disabled'}>All</button>
+              <button class="chip-btn" id="secSshNone" type="button" ${isSuper ? '' : 'disabled'}>None</button>
+            </div>
+          </div>
+          <div class="sec-acct-list">${sVis.length ? sVis.map(a => {
+            const on = draftSsh.has(a.name);
+            return `<button type="button" class="sec-acct-row ${on ? 'on' : ''}" data-sec-ssh="${esc(a.name)}">
+              <span class="sec-acct-l">
+                <span class="sec-chk">${on ? '✓' : ''}</span>
+                <span><span class="sec-acct-name">${esc(a.name)}</span><span class="sec-acct-sub">${a.online || 0} live · ${esc(a.status)}</span></span>
+              </span>
+              <span class="pill ${on ? 'lit' : ''}">${on ? 'Protected' : 'Open'}</span>
+            </button>`;
+          }).join('') : `<div class="dim tiny" style="padding:10px">No matching SSH account</div>`}</div>
+        </div>
+
+        <div class="sec-acct-box">
+          <div class="sec-acct-h">
+            <b>Xray Accounts <span class="pill ember">${draftXray.size}/${xrayAccts.length}</span></b>
+            <div class="chips">
+              <button class="chip-btn" id="secXrayAll" type="button" ${isSuper ? '' : 'disabled'}>All</button>
+              <button class="chip-btn" id="secXrayNone" type="button" ${isSuper ? '' : 'disabled'}>None</button>
+            </div>
+          </div>
+          <div class="sec-acct-list">${xVis.length ? xVis.map(a => {
+            const on = draftXray.has(a.uuid);
+            return `<button type="button" class="sec-acct-row ${on ? 'on' : ''}" data-sec-xray="${esc(a.uuid)}">
+              <span class="sec-acct-l">
+                <span class="sec-chk">${on ? '✓' : ''}</span>
+                <span><span class="sec-acct-name">${esc(a.name)}</span><span class="sec-acct-sub">${esc(a.proto)} · ${a.online || 0} live</span></span>
+              </span>
+              <span class="pill ${on ? 'ember' : ''}">${on ? 'Protected' : 'Open'}</span>
+            </button>`;
+          }).join('') : `<div class="dim tiny" style="padding:10px">No matching Xray account</div>`}</div>
+        </div>
+      </div>`;
+
+      if (patchHtmlKeepScroll(host, html, aKey)) {
+        $$('[data-sec-ssh]', host).forEach(b => {
+          b.onclick = () => {
+            if (!isSuper) return toast('Only Super Admins can modify protected accounts', 'err');
+            const u = b.dataset.secSsh;
+            if (draftSsh.has(u)) draftSsh.delete(u); else draftSsh.add(u);
+            paintAccts();
+            paintHeader();
+          };
+        });
+        $$('[data-sec-xray]', host).forEach(b => {
+          b.onclick = () => {
+            if (!isSuper) return toast('Only Super Admins can modify protected accounts', 'err');
+            const id = b.dataset.secXray;
+            if (draftXray.has(id)) draftXray.delete(id); else draftXray.add(id);
+            paintAccts();
+            paintHeader();
+          };
+        });
+        if ($('#secSshAll', host)) $('#secSshAll', host).onclick = () => { sshAccts.forEach(a => draftSsh.add(a.name)); paintAccts(); paintHeader(); };
+        if ($('#secSshNone', host)) $('#secSshNone', host).onclick = () => { draftSsh.clear(); paintAccts(); paintHeader(); };
+        if ($('#secXrayAll', host)) $('#secXrayAll', host).onclick = () => { xrayAccts.forEach(a => draftXray.add(a.uuid)); paintAccts(); paintHeader(); };
+        if ($('#secXrayNone', host)) $('#secXrayNone', host).onclick = () => { draftXray.clear(); paintAccts(); paintHeader(); };
+      }
+    };
+
+    const saveSec = async (body, btn, okMsg) => {
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api('/security', { method: 'POST', body });
+        if (!STATE.isAlive(tok, 'security')) return;
+        cfg = res.cfg || cfg;
+        bans = res.bans || bans;
+        toast(okMsg);
+        paintHeader();
+      } catch (err) {
+        toast(err.message || 'Save failed', 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+
+    $('#secCountrySearch').oninput = (e) => { countryQuery = e.target.value; paintCountries(); };
+    $('#secAcctSearch').oninput = (e) => { acctQuery = e.target.value; paintAccts(); };
+    $('#secFilterAll').onclick = () => { countryFilter = 'all'; $('#secFilterAll').classList.add('on'); $('#secFilterSel').classList.remove('on'); paintCountries(); };
+    $('#secFilterSel').onclick = () => { countryFilter = 'selected'; $('#secFilterSel').classList.add('on'); $('#secFilterAll').classList.remove('on'); paintCountries(); };
+
+    $('#secMasterToggle').onclick = async () => {
+      if (!isSuper) return toast('Only Super Admins can toggle Geo Guard', 'err');
+      const next = !cfg.enabled;
+      cfg.enabled = next;
+      paintHeader();
+      await saveSec(
+        {
+          enabled: next,
+          allowed_countries: [...draftCountries],
+          ssh_accounts: [...draftSsh],
+          xray_uuids: [...draftXray]
+        },
+        null,
+        next ? 'Geo-Country Guard Enabled' : 'Geo-Country Guard Paused'
+      );
+    };
+
+    $('#btnSecSaveCountries').onclick = () => saveSec(
+      { allowed_countries: [...draftCountries] },
+      $('#btnSecSaveCountries'),
+      `Saved ${draftCountries.size} allowed countr${draftCountries.size === 1 ? 'y' : 'ies'}`
+    );
+    $('#btnSecSaveAccts').onclick = () => saveSec(
+      { ssh_accounts: [...draftSsh], xray_uuids: [...draftXray], enabled: cfg.enabled || (draftSsh.size + draftXray.size > 0), allowed_countries: [...draftCountries] },
+      $('#btnSecSaveAccts'),
+      `Saved ${draftSsh.size + draftXray.size} protected account(s)`
+    );
+
+    const clearLogs = async (mode, btn) => {
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api(`/security/logs?mode=${mode}`, { method: 'DELETE' });
+        if (!STATE.isAlive(tok, 'security')) return;
+        bans = res.bans || [];
+        paintBans();
+        toast(mode === 'all' ? 'All ban logs cleared' : 'Expired logs cleared');
+      } catch (err) {
+        toast(err.message || 'Clear failed', 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+    $('#btnSecClearExp').onclick = () => clearLogs('expired', $('#btnSecClearExp'));
+    $('#btnSecClearAll').onclick = () => clearLogs('all', $('#btnSecClearAll'));
+
+    const banHostEl = $('#secBanHost');
+    if (banHostEl) {
+      const holdTouch = () => {
+        secTouching = true;
+        clearTimeout(touchTimer);
+        touchTimer = setTimeout(() => { secTouching = false; }, 1200);
+      };
+      banHostEl.addEventListener('touchstart', holdTouch, { passive: true });
+      banHostEl.addEventListener('pointerdown', holdTouch, { passive: true });
+      banHostEl.addEventListener('scroll', holdTouch, { passive: true, capture: true });
+    }
+
+    paintHeader();
+    paintCountries();
+    paintBans();
+    paintAccts();
+
+    // Lightweight 1s in-place countdown text update (zero DOM rebuild, zero jitter!)
+    STATE.secTimer = setInterval(() => {
+      if (!STATE.isAlive(tok, 'security') || document.hidden) return;
+      $$('#secBanHost .sec-rem[data-until]').forEach(el => {
+        el.textContent = fmtRem(el.dataset.until);
+      });
+    }, 1000);
+
+    // 3s live Ban Logs & Online count sync (skips DOM mutation during active touch/slide)
+    STATE.timer = setInterval(async () => {
+      if (!STATE.isAlive(tok, 'security') || document.hidden || secBusy || secTouching) return;
+      secBusy = true;
+      try {
+        const res = await api('/security', sig ? { signal: sig } : {});
+        if (!STATE.isAlive(tok, 'security') || secTouching) return;
+        bans = res.bans || [];
+        sshAccts = res.ssh_accounts || sshAccts;
+        xrayAccts = res.xray_accounts || xrayAccts;
+        paintBans();
+        paintAccts();
+      } catch {} finally { secBusy = false; }
+    }, 3000);
+  }
+
   /* ═════════════════════ 10. CHAT SUPPORT (Team Inbox) ═════════════════════ */
   function setChatUnreadBadge(n) {
     const val = Math.max(0, Number(n || 0));
@@ -4391,6 +4841,7 @@
       { label: 'Open Engine (Services & Ports)', icon: 'engine', run: () => go('engine') },
       { label: 'Open VPS Info', icon: 'chart', run: () => go('telemetry') },
       { label: 'Open Settings', icon: 'sliders', run: () => go('forge') },
+      ...(isViewer ? [] : [{ label: 'Open Security (Geo Firewall)', icon: 'security', run: () => go('security') }]),
       { label: 'Open Admins (RBAC)', icon: 'shield', run: () => go('admins') },
       { label: 'Open Telegram Bot', icon: 'send', run: () => go('signals') },
       { label: 'Open List', icon: 'list', run: () => go('audit') },
@@ -4421,6 +4872,7 @@
   /* ═════════════════════ AUTH & BOOTSTRAP ═════════════════════ */
   function showLogin() {
     clearInterval(STATE.timer);
+    clearInterval(STATE.secTimer);
     clearInterval(STATE.badgeTimer);
     STATE.badgeTimer = null;
     $('#app').hidden = true;

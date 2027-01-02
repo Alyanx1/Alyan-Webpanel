@@ -196,6 +196,10 @@ deploy_project_files() {
 
   cp -f "${stage}/core/alyan-ctl" "${INSTALL_DIR}/core/alyan-ctl"
   chmod 0755 "${INSTALL_DIR}/core/alyan-ctl"
+  if [[ -f "${stage}/core/geoip.bin.gz" ]]; then
+    cp -f "${stage}/core/geoip.bin.gz" "${INSTALL_DIR}/core/geoip.bin.gz"
+    chmod 0644 "${INSTALL_DIR}/core/geoip.bin.gz"
+  fi
   cp -f "${stage}/templates/"*.tpl "${INSTALL_DIR}/templates/"
   cp -f "${stage}/cli/menu.sh" "${INSTALL_DIR}/cli/menu.sh"
   cp -f "${stage}/install.sh" "${INSTALL_DIR}/install.sh" 2>/dev/null || true

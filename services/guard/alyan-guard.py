@@ -30,11 +30,20 @@ if (_core_dir / "banner_sync.py").exists():
 elif Path("/opt/alyan/core").exists():
     sys.path.insert(0, "/opt/alyan/core")
 import banner_sync
+import geo_db
 import license_guard
 import qos_sync
 
 DB_PATH = Path("/var/lib/alyan/alyan.db")
 WSD_STATE = Path("/run/alyan-wsd-sessions.json")
+GEO_BAN_FILE = Path("/run/alyan-geo-bans.json")
+XRAY_RELAY_CTRL_URL = "http://127.0.0.1:20100/kick"
+GEO_LOCK = threading.Lock()
+GEO_RUNTIME_CACHE: dict = {"mtime_ns": 0, "checked_mono": 0.0, "enabled": False, "bans": {}}
+GEO_BAN_HITS: dict[str, int] = {}
+GEO_ALERT_SENT: dict[str, float] = {}
+GEO_PREV_ACTIVE_BANS: set[str] = set()
+GEO_NFT_INIT = False
 HAPROXY_SOCK = Path("/run/haproxy/admin.sock")
 LIVE_OUT = Path("/run/alyan-live.json")
 ZIVPN_SECRET_FILE = Path("/etc/zivpn/.api_secret")
@@ -689,6 +698,144 @@ def scan_ssh_sessions(managed_users: set[str], hap_loop_ips: dict[str, str]):
     return sessions_by_user, deltas
 
 
+def _parse_geo_cfg(settings_rows: dict[str, str]) -> dict:
+    raw = {}
+    try:
+        raw = json.loads(settings_rows.get("geo_security_json", "{}"))
+    except Exception:
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    allowed = {
+        str(x).strip().upper()
+        for x in (raw.get("allowed_countries") if isinstance(raw.get("allowed_countries"), list) else ["PK"])
+        if str(x).strip().upper() in geo_db.COUNTRY_NAMES
+    }
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "ban_minutes": 30,
+        "allowed_countries": allowed,
+        "ssh_accounts": {str(x).strip() for x in (raw.get("ssh_accounts") or []) if str(x).strip()},
+        "xray_uuids": {str(x).strip() for x in (raw.get("xray_uuids") or []) if str(x).strip()},
+    }
+
+
+def _load_geo_bans_fast() -> tuple[bool, dict[str, int]]:
+    now_mono = time.monotonic()
+    with GEO_LOCK:
+        if now_mono - GEO_RUNTIME_CACHE["checked_mono"] >= 0.4:
+            GEO_RUNTIME_CACHE["checked_mono"] = now_mono
+            try:
+                st = GEO_BAN_FILE.stat()
+                if st.st_mtime_ns != GEO_RUNTIME_CACHE["mtime_ns"]:
+                    raw = json.loads(GEO_BAN_FILE.read_text(encoding="utf-8"))
+                    GEO_RUNTIME_CACHE["mtime_ns"] = st.st_mtime_ns
+                    GEO_RUNTIME_CACHE["enabled"] = bool(raw.get("enabled", False))
+                    GEO_RUNTIME_CACHE["bans"] = raw.get("bans") or {}
+            except FileNotFoundError:
+                GEO_RUNTIME_CACHE["enabled"] = False
+                GEO_RUNTIME_CACHE["bans"] = {}
+            except Exception:
+                pass
+        return bool(GEO_RUNTIME_CACHE["enabled"]), dict(GEO_RUNTIME_CACHE["bans"])
+
+
+def _sync_geo_ban_nft(ip_str: str, timeout_sec: int = 1800) -> None:
+    global GEO_NFT_INIT
+    if geo_db.is_trusted_cdn_ip(ip_str):
+        return
+    try:
+        lines = []
+        if not GEO_NFT_INIT:
+            lines.extend([
+                "add table inet alyan_geo",
+                "add set inet alyan_geo ban_v4 { type ipv4_addr; flags timeout; }",
+                "add set inet alyan_geo ban_v6 { type ipv6_addr; flags timeout; }",
+                "add chain inet alyan_geo input { type filter hook input priority -150; policy accept; }",
+                "flush chain inet alyan_geo input",
+                "add rule inet alyan_geo input ip saddr @ban_v4 drop",
+                "add rule inet alyan_geo input ip6 saddr @ban_v6 drop",
+            ])
+            GEO_NFT_INIT = True
+        set_name = "ban_v6" if ":" in ip_str else "ban_v4"
+        lines.append(f"add element inet alyan_geo {set_name} {{ {ip_str} timeout {max(60, int(timeout_sec))}s }}")
+        subprocess.run(["nft", "-f", "-"], input="\n".join(lines) + "\n", text=True, stderr=subprocess.DEVNULL, timeout=2.5)
+    except Exception:
+        pass
+
+
+def _write_geo_runtime_json(conn: sqlite3.Connection, geo_cfg: dict, now_wall: int) -> set[str]:
+    try:
+        rows = conn.execute(
+            "SELECT ip, banned_until FROM geo_ban_logs WHERE status = 'active' AND banned_until > ?",
+            (now_wall,),
+        ).fetchall()
+        bans = {str(r["ip"]): int(r["banned_until"]) for r in rows if str(r["ip"])} if geo_cfg["enabled"] else {}
+        payload = {
+            "enabled": bool(geo_cfg["enabled"]),
+            "ban_minutes": 30,
+            "allowed_countries": sorted(geo_cfg["allowed_countries"]),
+            "ssh_accounts": sorted(geo_cfg["ssh_accounts"]),
+            "xray_uuids": sorted(geo_cfg["xray_uuids"]),
+            "bans": bans,
+            "updated_at": now_wall,
+        }
+        tmp = GEO_BAN_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        tmp.replace(GEO_BAN_FILE)
+        return set(bans.keys())
+    except Exception:
+        return set()
+
+
+def _record_geo_ban(conn: sqlite3.Connection, ip_str: str, cc: str, country: str, account: str, proto: str, now_wall: int, bot_cfg: dict) -> None:
+    banned_until = now_wall + 1800
+    try:
+        conn.execute(
+            """
+            INSERT INTO geo_ban_logs (ip, cc, country, account, proto, hits, created_at, banned_until, status)
+            VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'active')
+            ON CONFLICT(ip) DO UPDATE SET
+                cc = excluded.cc,
+                country = excluded.country,
+                account = excluded.account,
+                proto = excluded.proto,
+                hits = geo_ban_logs.hits + 1,
+                created_at = excluded.created_at,
+                banned_until = excluded.banned_until,
+                status = 'active'
+            """,
+            (ip_str, cc, country, account, proto, now_wall, banned_until),
+        )
+    except Exception:
+        pass
+    _sync_geo_ban_nft(ip_str, 1800)
+    if (now_wall - GEO_ALERT_SENT.get(ip_str, 0)) >= 1800:
+        GEO_ALERT_SENT[ip_str] = float(now_wall)
+        flag = geo_db.country_flag(cc)
+        send_telegram_alert(
+            bot_cfg,
+            f"🛡️ Geo-Block: {flag} *{country}* (`{ip_str}`) kicked from `{proto} · {account}` (30m ban)",
+        )
+
+
+def _kick_xray_relay_ips(ips: list[str]) -> None:
+    if not ips:
+        return
+    try:
+        req = urllib.request.Request(
+            XRAY_RELAY_CTRL_URL,
+            data=json.dumps({"ips": ips}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.0):
+            pass
+    except Exception:
+        pass
+
+
 def send_telegram_alert(bot_cfg: dict, message: str):
     if not bot_cfg.get("enabled") or not bot_cfg.get("alerts"):
         return
@@ -727,6 +874,18 @@ def enforce_cycle():
         settings_rows = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
         iface = settings_rows.get("iface", "eth0")
         bot_cfg = json.loads(settings_rows.get("bot_json", "{}"))
+        geo_cfg = _parse_geo_cfg(settings_rows)
+        geo_dirty = (CYCLE_TICK == 1) or (not GEO_BAN_FILE.exists())
+
+        with GEO_LOCK:
+            pending_hits = dict(GEO_BAN_HITS)
+            GEO_BAN_HITS.clear()
+        for hip, hcnt in pending_hits.items():
+            if hcnt > 0:
+                try:
+                    conn.execute("UPDATE geo_ban_logs SET hits = hits + ? WHERE ip = ?", (int(hcnt), hip))
+                except Exception:
+                    pass
 
         ssh_rows = conn.execute("SELECT * FROM ssh_users").fetchall()
 
@@ -738,7 +897,7 @@ def enforce_cycle():
         ssh_last_online: dict[str, int] = {}
         ssh_qos_resync = False
 
-        # ─── 1. Enforce SSH Quotas, Expiry & Strict IP Limit Auto-Disable ───
+        # ─── 1. Enforce SSH Geo-Lock (Per-IP Kick BEFORE IP-Limit/Online), Quotas & Expiry ───
         for r in ssh_rows:
             uname = r["username"]
             trial_exp = int(r["trial_exp"] or 0) if "trial_exp" in r.keys() else 0
@@ -757,6 +916,24 @@ def enforce_cycle():
                 )
                 ssh_qos_resync = True
                 continue
+
+            if r["status"] == "active" and geo_cfg["enabled"] and geo_cfg["allowed_countries"] and uname in geo_cfg["ssh_accounts"]:
+                conns_raw = ssh_sessions.get(uname, [])
+                if conns_raw:
+                    kept_conns = []
+                    for s in conns_raw:
+                        sip = str(s.get("ip") or "")
+                        if sip and not geo_db.is_trusted_cdn_ip(sip):
+                            ginfo = geo_db.country_info(sip)
+                            gcc = ginfo.get("cc", "")
+                            if gcc and gcc not in geo_cfg["allowed_countries"]:
+                                if s.get("pid"):
+                                    subprocess.run(["kill", "-9", str(s["pid"])], stderr=subprocess.DEVNULL)
+                                _record_geo_ban(conn, sip, gcc, ginfo["country"], uname, "SSH", now_wall, bot_cfg)
+                                geo_dirty = True
+                                continue
+                        kept_conns.append(s)
+                    ssh_sessions[uname] = kept_conns
 
             delta_b = int(ssh_deltas.get(uname, 0))
             ssh_bps[uname] = _smooth_bps(SSH_SPEED_EMA, uname, delta_b, dt_spd) if r["status"] == "active" and ssh_sessions.get(uname) else 0
@@ -823,6 +1000,8 @@ def enforce_cycle():
             now_ts = time.time()
             keep_start = now_ts - ONLINE_WINDOW
             retain_start = now_ts - RETAIN_WINDOW
+            email_to_xrow = {f"{xr['username']}@{xr['proto']}".lower(): xr for xr in xray_rows}
+            xray_kick_ips: set[str] = set()
 
             # 2a. Read newly-appended Xray access.log records (bounded tail)
             lines = _read_new_xray_lines()
@@ -837,6 +1016,19 @@ def enforce_cycle():
                 if not cip:
                     continue
                 email = m.group("email").strip().lower()
+
+                if geo_cfg["enabled"] and geo_cfg["allowed_countries"]:
+                    xr_match = email_to_xrow.get(email)
+                    if xr_match and xr_match["status"] == "active" and xr_match["uuid"] in geo_cfg["xray_uuids"] and not geo_db.is_trusted_cdn_ip(cip):
+                        ginfo = geo_db.country_info(cip)
+                        gcc = ginfo.get("cc", "")
+                        if gcc and gcc not in geo_cfg["allowed_countries"]:
+                            XRAY_RECENT_IPS.get(email, {}).pop(cip, None)
+                            _record_geo_ban(conn, cip, gcc, ginfo["country"], xr_match["username"], str(xr_match["proto"]).upper(), now_wall, bot_cfg)
+                            xray_kick_ips.add(cip)
+                            geo_dirty = True
+                            continue
+
                 email_ips = XRAY_RECENT_IPS.setdefault(email, {})
 
                 # Mobile/ISP CGNAT pools (e.g. 119.155.x.x /16) rotate public IPv4s across
@@ -936,6 +1128,16 @@ def enforce_cycle():
                     continue
 
                 email_ips = XRAY_RECENT_IPS.get(x_email, {})
+                if xr["status"] == "active" and geo_cfg["enabled"] and geo_cfg["allowed_countries"] and x_uuid in geo_cfg["xray_uuids"]:
+                    for existing_ip in list(email_ips.keys()):
+                        if not geo_db.is_trusted_cdn_ip(existing_ip):
+                            ginfo = geo_db.country_info(existing_ip)
+                            gcc = ginfo.get("cc", "")
+                            if gcc and gcc not in geo_cfg["allowed_countries"]:
+                                email_ips.pop(existing_ip, None)
+                                _record_geo_ban(conn, existing_ip, gcc, ginfo["country"], x_uname, str(x_proto).upper(), now_wall, bot_cfg)
+                                xray_kick_ips.add(existing_ip)
+                                geo_dirty = True
                 active = {ip: ts[1] for ip, ts in email_ips.items() if ts[1] >= keep_start}
 
                 # Sibling collapse & sorting (Subnet /16 deduplication)
@@ -1007,9 +1209,20 @@ def enforce_cycle():
                     xray_resync_needed = True
                     send_telegram_alert(bot_cfg, x_reason)
 
+            if xray_kick_ips:
+                _kick_xray_relay_ips(sorted(xray_kick_ips))
+
             if xray_resync_needed:
                 conn.commit()
                 subprocess.run(["/usr/local/bin/alyan-ctl", "--actor", "cli", "xray-sync"], stderr=subprocess.DEVNULL)
+
+        global GEO_PREV_ACTIVE_BANS
+        if geo_dirty or (CYCLE_TICK % 10 == 0):
+            cur_bans = _write_geo_runtime_json(conn, geo_cfg, now_wall)
+            if cur_bans != GEO_PREV_ACTIVE_BANS:
+                GEO_PREV_ACTIVE_BANS = cur_bans
+                if not geo_dirty:
+                    _write_geo_runtime_json(conn, geo_cfg, now_wall)
 
         # ─── 3. Scan Telegram MTProto Proxy Sessions & Quotas ────────────────
         mtp_live: dict[str, dict] = {}
@@ -1403,6 +1616,35 @@ def _load_zivpn_auth_state() -> tuple[str, dict]:
 
 class _ZiVPNAuthHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def _handle_geo_check(self, head_only: bool = False):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path != "/geo-check":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        raw_ip = (self.headers.get("X-Real-IP") or "").split(",")[0].strip()
+        cip = clean_public_ip(raw_ip) or geo_db.normalize_ip(raw_ip) or ""
+        blocked = False
+        if cip and not geo_db.is_trusted_cdn_ip(cip):
+            enabled, bans = _load_geo_bans_fast()
+            if enabled:
+                until = bans.get(cip)
+                if until and float(until) > time.time():
+                    blocked = True
+                    with GEO_LOCK:
+                        GEO_BAN_HITS[cip] = GEO_BAN_HITS.get(cip, 0) + 1
+        self.send_response(403 if blocked else 200)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def do_GET(self):
+        self._handle_geo_check(head_only=False)
+
+    def do_HEAD(self):
+        self._handle_geo_check(head_only=True)
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
