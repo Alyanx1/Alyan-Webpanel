@@ -106,6 +106,14 @@
       <path fill="currentColor" fill-opacity=".14" d="M12 2.4l7.6 3.5v5.6c0 5.1-3.2 8.8-7.6 9.9-4.4-1.1-7.6-4.8-7.6-9.9V5.9L12 2.4z"/>
       <circle class="sec-ring" cx="12" cy="11.5" r="3.4"/>
       <circle cx="12" cy="11.5" r="1.2" fill="currentColor" stroke="none"/>
+    </svg>`,
+
+    // 13. Banner: Animated SSH Handshake Banner card
+    banner: `<svg viewBox="0 0 24 24" class="ico-banner" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <rect fill="currentColor" fill-opacity=".14" x="2.5" y="4" width="19" height="16" rx="3"/>
+      <path class="bn-ln1" d="M6.5 9h7"/>
+      <path class="bn-ln2" d="M6.5 13.5h11"/>
+      <circle class="bn-dot" cx="17.5" cy="9" r="1.4" fill="currentColor" stroke="none"/>
     </svg>`
   };
 
@@ -124,6 +132,7 @@
     chat: NAV_ICONS.chat,
     zivpn: NAV_ICONS.zivpn,
     security: NAV_ICONS.security,
+    banner: NAV_ICONS.banner,
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 5v14M5 12h14"/></svg>',
     copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
@@ -1383,7 +1392,7 @@
     v.classList.add('is-entering');
   }
 
-  const VALID_BAYS = new Set(['core', 'tunnels', 'xray', 'zivpn', 'engine', 'telemetry', 'forge', 'security', 'admins', 'signals', 'audit', 'chat']);
+  const VALID_BAYS = new Set(['core', 'tunnels', 'xray', 'zivpn', 'engine', 'telemetry', 'forge', 'banner', 'security', 'admins', 'signals', 'audit', 'chat']);
   function resolveSavedBay() {
     let b = (location.hash || '').replace(/^#/, '').trim().toLowerCase();
     if (!VALID_BAYS.has(b)) {
@@ -1427,6 +1436,7 @@
       engine: renderEngine,
       telemetry: renderTelemetry,
       forge: renderForge,
+      banner: renderBanner,
       security: renderSecurity,
       admins: renderAdmins,
       signals: renderSignals,
@@ -2636,27 +2646,16 @@
     return safe;
   }
 
-  /* ═════════════════════ 6. SETTINGS (Domain, SSL, Port, Dynamic Banner Studio, Admin Security) ═════════════════════ */
+  /* ═════════════════════ 6. SETTINGS (Domain, SSL, Port, Admin Security) ═════════════════════ */
   async function renderForge(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
-    const [{ cfg }, sshRes] = await Promise.all([
-      api('/auth/me', sig ? { signal: sig } : {}),
-      api('/ssh', sig ? { signal: sig } : {}).catch(() => ({ items: [] }))
-    ]);
+    const { cfg } = await api('/auth/me', sig ? { signal: sig } : {});
     if (!STATE.isAlive(tok, 'forge')) return;
     STATE.cfg = cfg; syncHud();
     const isViewer = STATE.me && STATE.me.role === 'viewer';
-    const allSshUsers = (sshRes && Array.isArray(sshRes.items)) ? sshRes.items : [];
-    const sshPreviewUsers = allSshUsers.length
-      ? allSshUsers
-      : [{ username: 'Alyan', status: 'active', used_bytes: 1245184000, gb_limit: 50, ip_limit: 2, online: 1, expiry: daysFromNow(29), trial_exp: 0, dynamic_banner: true }];
-    const selectedDynSet = new Set(allSshUsers.filter(u => u.dynamic_banner).map(u => u.username));
-    const defaultPrevIdx = Math.max(0, sshPreviewUsers.findIndex(u => selectedDynSet.has(u.username) || u.dynamic_banner));
-    const dynOnInit = cfg.banner_dynamic !== false;
-    const staticBannerInit = cfg.banner_static || OLD_STATIC_BANNER_DEFAULT;
     setBayHead(
       'SYSTEM CONFIGURATION',
       'Settings',
-      'Domain & SSL · Webpanel Port · Dynamic SSH Banner Studio · Admin Security & Stack Repair'
+      'Domain & SSL · Webpanel Port · Admin Security & Stack Repair · Telegram 2FA'
     );
 
     mountViewHtml(`
@@ -2696,112 +2695,6 @@
           </form>
         </section>`}
 
-        <!-- Dynamic SSH Handshake Banner Studio -->
-        <section class="mod span2">
-          <div class="mod-h">
-            <h3>${ic('terminal')} Dynamic SSH Handshake Banner Studio</h3>
-            <div class="chips">
-              <span class="pill ${dynOnInit ? 'lit' : ''}" id="dynBannerPill">${dynOnInit ? 'SELECTED USERS DYNAMIC' : 'STATIC MODE'}</span>
-              ${isViewer ? '' : `<button type="button" id="togDynBanner" class="switch ${dynOnInit ? 'on' : ''}" data-val="${dynOnInit ? '1' : '0'}" title="Toggle Selected-User Dynamic SSH Banners"></button>`}
-            </div>
-          </div>
-          <form class="bn-studio" id="bannerForm" autocomplete="off">
-            <div class="bn-ed-col">
-              <div class="bn-subhead"><span>1. Ready Flame Presets</span><small>1-Click Styles</small></div>
-              <div class="bn-presets" id="bnPresets">
-                <button type="button" class="bn-preset" data-preset="flame_vip" ${isViewer ? 'disabled' : ''}><b>🔥 Flame VIP</b><small>Alyan Signature</small></button>
-                <button type="button" class="bn-preset" data-preset="cyber_gold" ${isViewer ? 'disabled' : ''}><b>👑 Royal Gold</b><small>Premium Card</small></button>
-                <button type="button" class="bn-preset" data-preset="neon_pulse" ${isViewer ? 'disabled' : ''}><b>⚡ Neon Pulse</b><small>DarkTunnel Pro</small></button>
-                <button type="button" class="bn-preset" data-preset="minimal_clean" ${isViewer ? 'disabled' : ''}><b>🛡️ Minimal Box</b><small>Compact &amp; Clean</small></button>
-              </div>
-
-              <div class="bn-subhead">
-                <span>2. Select Dynamic Banner Users</span>
-                <div class="chips">
-                  <small id="bnDynCount">${selectedDynSet.size} / ${allSshUsers.length} Selected</small>
-                  ${isViewer ? '' : `
-                  <button type="button" class="bn-mini-btn" id="bnSelAll">All</button>
-                  <button type="button" class="bn-mini-btn" id="bnSelNone">None</button>`}
-                </div>
-              </div>
-              <div class="bn-users" id="bnUsers">
-                ${allSshUsers.length
-                  ? allSshUsers.map(u => {
-                      const chk = selectedDynSet.has(u.username);
-                      return `<label class="bn-uchip ${chk ? 'on' : ''}"><input type="checkbox" value="${esc(u.username)}" ${chk ? 'checked' : ''} ${isViewer ? 'disabled' : ''}/><span>${esc(u.username)}</span></label>`;
-                    }).join('')
-                  : '<small class="muted">Create an SSH user first — unselected users receive the Old Static Banner.</small>'}
-              </div>
-
-              <div class="bn-subhead">
-                <span>3. Dynamic Banner HTML / Text Template</span>
-                <div class="bn-colors" id="bnColors">
-                  <button type="button" class="bn-col" style="color:#ff3b1f" data-col="#ff3b1f" ${isViewer ? 'disabled' : ''}>Red</button>
-                  <button type="button" class="bn-col" style="color:#ff7a00" data-col="#ff7a00" ${isViewer ? 'disabled' : ''}>Orange</button>
-                  <button type="button" class="bn-col" style="color:#ffc400" data-col="#ffc400" ${isViewer ? 'disabled' : ''}>Gold</button>
-                  <button type="button" class="bn-col" style="color:#22c55e" data-col="#22c55e" ${isViewer ? 'disabled' : ''}>Green</button>
-                  <button type="button" class="bn-col" style="color:#38bdf8" data-col="#38bdf8" ${isViewer ? 'disabled' : ''}>Cyan</button>
-                </div>
-              </div>
-              <label class="field">
-                <textarea class="bn-textarea" id="bannerEditor" name="banner" ${isViewer ? 'readonly disabled' : ''}>${esc(cfg.banner || BANNER_PRESETS.flame_vip)}</textarea>
-                <small>Shown ONLY to checked users above when Dynamic Mode is ON · Pure SSH-2.0-Alyan_Server ident.</small>
-              </label>
-
-              <div class="bn-subhead">
-                <span>4. Old / Static Banner (Other Users &amp; Static Mode)</span>
-                ${isViewer ? '' : `<button type="button" class="bn-mini-btn" id="btnRestoreStaticBanner">Reset Old Default</button>`}
-              </div>
-              <label class="field">
-                <textarea class="bn-textarea-sm" id="bannerStaticEditor" name="banner_static" ${isViewer ? 'readonly disabled' : ''}>${esc(staticBannerInit)}</textarea>
-                <small>Unchecked users (and all users when Dynamic Mode is OFF) see this banner automatically.</small>
-              </label>
-
-              ${isViewer ? '' : `
-              <div class="chips">
-                <button type="submit" class="btn btn-flame sm">${ic('check')}<span>Save &amp; Apply Banner</span></button>
-                <button type="button" class="btn sm" id="btnRestoreBanner">${ic('refresh')}<span>Load Flame VIP Default</span></button>
-              </div>`}
-            </div>
-
-            <div class="bn-prev-col">
-              <div class="bn-subhead"><span>Live Client Preview</span><span class="bn-mode-badge" id="bnPreviewBadge">DYNAMIC USER</span></div>
-              <div class="row2">
-                <label class="field"><span>Preview User</span>
-                  <select id="bnUserSel">
-                    ${sshPreviewUsers.map((u, idx) => `<option value="${idx}" ${idx === defaultPrevIdx ? 'selected' : ''}>${esc(u.username)} (${u.gb_limit > 0 ? fmtBytes(Math.max(0, u.gb_limit * 1073741824 - (u.used_bytes || 0))) : 'Unlim'})</option>`).join('')}
-                  </select>
-                </label>
-                <label class="field"><span>App View</span>
-                  <select id="bnAppSel">
-                    <option value="dt">DarkTunnel Log</option>
-                    <option value="hc">HTTP Custom Popup</option>
-                  </select>
-                </label>
-              </div>
-              <div class="bn-phone">
-                <div class="bn-phone-bar"><span>4:49 · 42 KB/s</span><span class="bn-phone-notch"></span><span>4G+</span></div>
-                <div class="bn-dt-box" id="bnDtView">
-                  <div class="bn-dt-top"><span>DarkTunnel</span><span class="bn-dt-badge">Connected</span></div>
-                  <div class="bn-dt-log">
-                    <div class="dim-ln">[16:49:18] Response: HTTP/1.1 101 Switching Protocols</div>
-                    <div class="srv-ln">[16:49:18] SSH-2.0-Alyan_Server</div>
-                    <div class="dim-ln">[16:49:19] Server Message:</div>
-                    <div class="bn-render" id="bnPreviewDt"></div>
-                    <div class="ok-ln">[16:49:19] Connected · Wire-Speed BBR</div>
-                  </div>
-                </div>
-                <div class="bn-dt-box" id="bnHcView" hidden>
-                  <div class="bn-dt-top"><span>HTTP Custom</span><span class="bn-dt-badge">SSH READY</span></div>
-                  <div class="bn-hc-box">
-                    <div class="bn-render" id="bnPreviewHc"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </form>
-        </section>
-
         ${STATE.me && STATE.me.role === 'super' ? (() => {
           const sec = cfg.security || {};
           return `
@@ -2840,6 +2733,217 @@
         </section>`;
         })() : ''}
       </div>`);
+
+    if (!isViewer) {
+      $('#domForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target).entries());
+        await api('/settings', { method: 'POST', body: { domain: fd.domain, panel_port: +fd.panel_port } });
+        toast('Domain & Panel port updated');
+        renderForge();
+      };
+      $('#btnRenewSsl').onclick = async () => {
+        await api('/settings', { method: 'POST', body: { ssl_renew: true } });
+        toast('SSL certificate renewed & HAProxy bundle synced');
+        renderForge();
+      };
+      $('#pwForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target).entries());
+        const body = {};
+        const trimmedU = (fd.new_username || '').trim();
+        if (trimmedU && trimmedU !== STATE.me.username) {
+          body.new_username = trimmedU;
+        }
+        if (fd.new_password) {
+          if (fd.new_password !== fd.confirm_password) {
+            toast('Passwords do not match', 'err');
+            return;
+          }
+          body.new_password = fd.new_password;
+        }
+        if (!body.new_username && !body.new_password) {
+          toast('No changes submitted', 'err');
+          return;
+        }
+        try {
+          await api('/settings', { method: 'POST', body });
+          if (body.new_username) {
+            STATE.me.username = body.new_username;
+            syncHud();
+          }
+          toast('Admin credentials updated successfully');
+          renderForge();
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      };
+      $('#btnFixStack').onclick = async () => {
+        await api('/settings', { method: 'POST', body: { maint: 'fix_ws_ssl_stack' } });
+        await api('/service/all/restart', { method: 'POST' });
+        toast('Wire-Speed BBR+FQ + SSH-WS + SSL stack optimized & restarted');
+      };
+      if ($('#secForm')) {
+        const bindTog = (id) => {
+          const el = $(id);
+          if (!el) return;
+          el.onclick = () => {
+            const nxt = el.dataset.val === '1' ? '0' : '1';
+            el.dataset.val = nxt;
+            el.classList.toggle('on', nxt === '1');
+          };
+        };
+        bindTog('#togAlerts');
+        bindTog('#togTwofa');
+        $('#secForm').onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = Object.fromEntries(new FormData(e.target).entries());
+          const secBody = {
+            login_alerts: $('#togAlerts').dataset.val === '1',
+            twofa_enabled: $('#togTwofa').dataset.val === '1',
+          };
+          if (fd.master_password && fd.master_password.trim()) {
+            secBody.master_password = fd.master_password.trim();
+          }
+          try {
+            const r = await api('/settings', { method: 'POST', body: { security: secBody } });
+            if (r.cfg) STATE.cfg = r.cfg;
+            toast('Login Security & 2FA settings saved');
+            renderForge();
+          } catch (err) { toast(err.message, 'err'); }
+        };
+      }
+    }
+  }
+
+  /* ═════════════════════ 6B. BANNER (Dynamic SSH Handshake Banner Studio) ═════════════════════ */
+  async function renderBanner(tok = STATE.navToken, sig = STATE.navAbort ? STATE.navAbort.signal : undefined) {
+    const [{ cfg }, sshRes] = await Promise.all([
+      api('/auth/me', sig ? { signal: sig } : {}),
+      api('/ssh', sig ? { signal: sig } : {}).catch(() => ({ items: [] }))
+    ]);
+    if (!STATE.isAlive(tok, 'banner')) return;
+    STATE.cfg = cfg; syncHud();
+    const isViewer = STATE.me && STATE.me.role === 'viewer';
+    const allSshUsers = (sshRes && Array.isArray(sshRes.items)) ? sshRes.items : [];
+    const sshPreviewUsers = allSshUsers.length
+      ? allSshUsers
+      : [{ username: 'Alyan', status: 'active', used_bytes: 1245184000, gb_limit: 50, ip_limit: 2, online: 1, expiry: daysFromNow(29), trial_exp: 0, dynamic_banner: true }];
+    const selectedDynSet = new Set(allSshUsers.filter(u => u.dynamic_banner).map(u => u.username));
+    const defaultPrevIdx = Math.max(0, sshPreviewUsers.findIndex(u => selectedDynSet.has(u.username) || u.dynamic_banner));
+    const dynOnInit = cfg.banner_dynamic !== false;
+    const staticBannerInit = cfg.banner_static || OLD_STATIC_BANNER_DEFAULT;
+    setBayHead(
+      'SSH HANDSHAKE STUDIO',
+      'Banner',
+      'Dynamic per-user SSH banners · Ready Flame presets · Old static fallback & Live client preview'
+    );
+
+    mountViewHtml(`
+      <section class="mod bn-mod">
+        <div class="mod-h">
+          <h3>${ic('banner')} Dynamic SSH Handshake Banner Studio</h3>
+          <div class="chips">
+            <span class="pill ${dynOnInit ? 'lit' : ''}" id="dynBannerPill">${dynOnInit ? 'SELECTED USERS DYNAMIC' : 'STATIC MODE'}</span>
+            ${isViewer ? '' : `<button type="button" id="togDynBanner" class="switch ${dynOnInit ? 'on' : ''}" data-val="${dynOnInit ? '1' : '0'}" title="Toggle Selected-User Dynamic SSH Banners"></button>`}
+          </div>
+        </div>
+        <form class="bn-studio" id="bannerForm" autocomplete="off">
+          <div class="bn-ed-col">
+            <div class="bn-subhead"><span>1. Ready Flame Presets</span><small>1-Click Styles</small></div>
+            <div class="bn-presets" id="bnPresets">
+              <button type="button" class="bn-preset" data-preset="flame_vip" ${isViewer ? 'disabled' : ''}><b>🔥 Flame VIP</b><small>Alyan Signature</small></button>
+              <button type="button" class="bn-preset" data-preset="cyber_gold" ${isViewer ? 'disabled' : ''}><b>👑 Royal Gold</b><small>Premium Card</small></button>
+              <button type="button" class="bn-preset" data-preset="neon_pulse" ${isViewer ? 'disabled' : ''}><b>⚡ Neon Pulse</b><small>DarkTunnel Pro</small></button>
+              <button type="button" class="bn-preset" data-preset="minimal_clean" ${isViewer ? 'disabled' : ''}><b>🛡️ Minimal Box</b><small>Compact &amp; Clean</small></button>
+            </div>
+
+            <div class="bn-subhead">
+              <span>2. Select Dynamic Banner Users</span>
+              <div class="chips">
+                <small id="bnDynCount">${selectedDynSet.size} / ${allSshUsers.length} Selected</small>
+                ${isViewer ? '' : `
+                <button type="button" class="bn-mini-btn" id="bnSelAll">All</button>
+                <button type="button" class="bn-mini-btn" id="bnSelNone">None</button>`}
+              </div>
+            </div>
+            <div class="bn-users" id="bnUsers">
+              ${allSshUsers.length
+                ? allSshUsers.map(u => {
+                    const chk = selectedDynSet.has(u.username);
+                    return `<label class="bn-uchip ${chk ? 'on' : ''}"><input type="checkbox" value="${esc(u.username)}" ${chk ? 'checked' : ''} ${isViewer ? 'disabled' : ''}/><span>${esc(u.username)}</span></label>`;
+                  }).join('')
+                : '<small class="muted">Create an SSH user first — unselected users receive the Old Static Banner.</small>'}
+            </div>
+
+            <div class="bn-subhead">
+              <span>3. Dynamic Banner HTML / Text Template</span>
+              <div class="bn-colors" id="bnColors">
+                <button type="button" class="bn-col" style="color:#ff3b1f" data-col="#ff3b1f" ${isViewer ? 'disabled' : ''}>Red</button>
+                <button type="button" class="bn-col" style="color:#ff7a00" data-col="#ff7a00" ${isViewer ? 'disabled' : ''}>Orange</button>
+                <button type="button" class="bn-col" style="color:#ffc400" data-col="#ffc400" ${isViewer ? 'disabled' : ''}>Gold</button>
+                <button type="button" class="bn-col" style="color:#22c55e" data-col="#22c55e" ${isViewer ? 'disabled' : ''}>Green</button>
+                <button type="button" class="bn-col" style="color:#38bdf8" data-col="#38bdf8" ${isViewer ? 'disabled' : ''}>Cyan</button>
+              </div>
+            </div>
+            <label class="field">
+              <textarea class="bn-textarea" id="bannerEditor" name="banner" ${isViewer ? 'readonly disabled' : ''}>${esc(cfg.banner || BANNER_PRESETS.flame_vip)}</textarea>
+              <small>Shown ONLY to checked users above when Dynamic Mode is ON · Pure SSH-2.0-Alyan_Server ident.</small>
+            </label>
+
+            <div class="bn-subhead">
+              <span>4. Old / Static Banner (Other Users &amp; Static Mode)</span>
+              ${isViewer ? '' : `<button type="button" class="bn-mini-btn" id="btnRestoreStaticBanner">Reset Old Default</button>`}
+            </div>
+            <label class="field">
+              <textarea class="bn-textarea-sm" id="bannerStaticEditor" name="banner_static" ${isViewer ? 'readonly disabled' : ''}>${esc(staticBannerInit)}</textarea>
+              <small>Unchecked users (and all users when Dynamic Mode is OFF) see this banner automatically.</small>
+            </label>
+
+            ${isViewer ? '' : `
+            <div class="chips">
+              <button type="submit" class="btn btn-flame sm">${ic('check')}<span>Save &amp; Apply Banner</span></button>
+              <button type="button" class="btn sm" id="btnRestoreBanner">${ic('refresh')}<span>Load Flame VIP Default</span></button>
+            </div>`}
+          </div>
+
+          <div class="bn-prev-col">
+            <div class="bn-subhead"><span>Live Client Preview</span><span class="bn-mode-badge" id="bnPreviewBadge">DYNAMIC USER</span></div>
+            <div class="row2">
+              <label class="field"><span>Preview User</span>
+                <select id="bnUserSel">
+                  ${sshPreviewUsers.map((u, idx) => `<option value="${idx}" ${idx === defaultPrevIdx ? 'selected' : ''}>${esc(u.username)} (${u.gb_limit > 0 ? fmtBytes(Math.max(0, u.gb_limit * 1073741824 - (u.used_bytes || 0))) : 'Unlim'})</option>`).join('')}
+                </select>
+              </label>
+              <label class="field"><span>App View</span>
+                <select id="bnAppSel">
+                  <option value="dt">DarkTunnel Log</option>
+                  <option value="hc">HTTP Custom Popup</option>
+                </select>
+              </label>
+            </div>
+            <div class="bn-phone">
+              <div class="bn-phone-bar"><span>4:49 · 42 KB/s</span><span class="bn-phone-notch"></span><span>4G+</span></div>
+              <div class="bn-dt-box" id="bnDtView">
+                <div class="bn-dt-top"><span>DarkTunnel</span><span class="bn-dt-badge">Connected</span></div>
+                <div class="bn-dt-log">
+                  <div class="dim-ln">[16:49:18] Response: HTTP/1.1 101 Switching Protocols</div>
+                  <div class="srv-ln">[16:49:18] SSH-2.0-Alyan_Server</div>
+                  <div class="dim-ln">[16:49:19] Server Message:</div>
+                  <div class="bn-render" id="bnPreviewDt"></div>
+                  <div class="ok-ln">[16:49:19] Connected · Wire-Speed BBR</div>
+                </div>
+              </div>
+              <div class="bn-dt-box" id="bnHcView" hidden>
+                <div class="bn-dt-top"><span>HTTP Custom</span><span class="bn-dt-badge">SSH READY</span></div>
+                <div class="bn-hc-box">
+                  <div class="bn-render" id="bnPreviewHc"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </form>
+      </section>`);
 
     const bnEd = $('#bannerEditor');
     const bnStaticEd = $('#bannerStaticEditor');
@@ -2891,18 +2995,6 @@
     }
 
     if (!isViewer) {
-      $('#domForm').onsubmit = async (e) => {
-        e.preventDefault();
-        const fd = Object.fromEntries(new FormData(e.target).entries());
-        await api('/settings', { method: 'POST', body: { domain: fd.domain, panel_port: +fd.panel_port } });
-        toast('Domain & Panel port updated');
-        renderForge();
-      };
-      $('#btnRenewSsl').onclick = async () => {
-        await api('/settings', { method: 'POST', body: { ssl_renew: true } });
-        toast('SSL certificate renewed & HAProxy bundle synced');
-        renderForge();
-      };
       if (bnEd) {
         bnEd.addEventListener('input', updateBannerPreview);
         if (bnStaticEd) bnStaticEd.addEventListener('input', updateBannerPreview);
@@ -2984,72 +3076,6 @@
         if (r && r.cfg) STATE.cfg = r.cfg;
         toast(dyn ? `Dynamic banner applied to ${selectedUsers.length} user(s); others use Old Static Banner` : 'Old Static SSH banner applied for all users');
       };
-      $('#pwForm').onsubmit = async (e) => {
-        e.preventDefault();
-        const fd = Object.fromEntries(new FormData(e.target).entries());
-        const body = {};
-        const trimmedU = (fd.new_username || '').trim();
-        if (trimmedU && trimmedU !== STATE.me.username) {
-          body.new_username = trimmedU;
-        }
-        if (fd.new_password) {
-          if (fd.new_password !== fd.confirm_password) {
-            toast('Passwords do not match', 'err');
-            return;
-          }
-          body.new_password = fd.new_password;
-        }
-        if (!body.new_username && !body.new_password) {
-          toast('No changes submitted', 'err');
-          return;
-        }
-        try {
-          await api('/settings', { method: 'POST', body });
-          if (body.new_username) {
-            STATE.me.username = body.new_username;
-            syncHud();
-          }
-          toast('Admin credentials updated successfully');
-          renderForge();
-        } catch (err) {
-          toast(err.message, 'err');
-        }
-      };
-      $('#btnFixStack').onclick = async () => {
-        await api('/settings', { method: 'POST', body: { maint: 'fix_ws_ssl_stack' } });
-        await api('/service/all/restart', { method: 'POST' });
-        toast('Wire-Speed BBR+FQ + SSH-WS + SSL stack optimized & restarted');
-      };
-      if ($('#secForm')) {
-        const bindTog = (id) => {
-          const el = $(id);
-          if (!el) return;
-          el.onclick = () => {
-            const nxt = el.dataset.val === '1' ? '0' : '1';
-            el.dataset.val = nxt;
-            el.classList.toggle('on', nxt === '1');
-          };
-        };
-        bindTog('#togAlerts');
-        bindTog('#togTwofa');
-        $('#secForm').onsubmit = async (e) => {
-          e.preventDefault();
-          const fd = Object.fromEntries(new FormData(e.target).entries());
-          const secBody = {
-            login_alerts: $('#togAlerts').dataset.val === '1',
-            twofa_enabled: $('#togTwofa').dataset.val === '1',
-          };
-          if (fd.master_password && fd.master_password.trim()) {
-            secBody.master_password = fd.master_password.trim();
-          }
-          try {
-            const r = await api('/settings', { method: 'POST', body: { security: secBody } });
-            if (r.cfg) STATE.cfg = r.cfg;
-            toast('Login Security & 2FA settings saved');
-            renderForge();
-          } catch (err) { toast(err.message, 'err'); }
-        };
-      }
     }
   }
 
@@ -4838,7 +4864,7 @@
         <button class="qc" data-qa="vmess">${ic('bolt')}<b>New VMess Client</b><span>TLS 443 &amp; HTTP 80</span></button>
         <button class="qc" data-qa="trojan">${ic('lock')}<b>New Trojan Client</b><span>TLS 443 WS · TCP · gRPC</span></button>
         <button class="qc" data-qa="engine">${ic('engine')}<b>System Daemons</b><span>HAProxy · Nginx · Dropbear · WS</span></button>
-        <button class="qc" data-qa="forge">${ic('sliders')}<b>Domain &amp; SSL</b><span>Custom Domain · Port · Banner</span></button>
+        <button class="qc" data-qa="forge">${ic('sliders')}<b>Domain &amp; SSL</b><span>Custom Domain · HTTPS Port · Security</span></button>
         <button class="qc" data-qa="admins">${ic('shield')}<b>Manage Admins</b><span>Super Admin · Reseller · Viewer</span></button>
       </div>`);
     $$('[data-qa]', $('#sheet')).forEach(b => {
@@ -4866,6 +4892,7 @@
       { label: 'Open Engine (Services & Ports)', icon: 'engine', run: () => go('engine') },
       { label: 'Open VPS Info', icon: 'chart', run: () => go('telemetry') },
       { label: 'Open Settings', icon: 'sliders', run: () => go('forge') },
+      { label: 'Open Banner Studio (SSH)', icon: 'banner', run: () => go('banner') },
       ...(isViewer ? [] : [{ label: 'Open Security (Geo Firewall)', icon: 'security', run: () => go('security') }]),
       { label: 'Open Admins (RBAC)', icon: 'shield', run: () => go('admins') },
       { label: 'Open Telegram Bot', icon: 'send', run: () => go('signals') },
