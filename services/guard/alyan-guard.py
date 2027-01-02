@@ -1473,10 +1473,16 @@ def enforce_cycle():
 
     ssh_live = {}
     for uname, conns in ssh_sessions.items():
-        ips = sorted({c["ip"] for c in conns if c.get("ip")})
+        ip_counts: dict[str, int] = {}
+        for c in conns:
+            cip = c.get("ip")
+            if cip:
+                ip_counts[cip] = ip_counts.get(cip, 0) + 1
+        ips = sorted(ip_counts.keys())
         ssh_live[uname] = {
             "online": len(conns),
             "ips": ips,
+            "ip_counts": ip_counts,
             "bps": ssh_bps.get(uname, 0),
             "last_online": ssh_last_online.get(uname, 0),
         }

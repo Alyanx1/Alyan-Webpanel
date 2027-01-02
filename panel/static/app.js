@@ -1166,7 +1166,7 @@
   function liveIpGroupsKey(groups) {
     return groups.map(g => {
       const sel = (STATE.ipGeoFilter && STATE.ipGeoFilter[geoKeyOf(g)]) || 'ALL';
-      return `${g.user}|${g.proto || ''}|${sel}|${g.items.map(r => `${r.ip}:${r.geo && r.geo.cc || ''}:${r.geo && r.geo.country || ''}`).join(',')}`;
+      return `${g.user}|${g.proto || ''}|${sel}|${g.items.map(r => `${r.ip}:${r.sessions || 1}:${r.geo && r.geo.cc || ''}:${r.geo && r.geo.country || ''}`).join(',')}`;
     }).join(';');
   }
 
@@ -1180,8 +1180,9 @@
         const prev = ccMap.get(m.cc);
         if (prev) prev.count += 1;
         else ccMap.set(m.cc, { cc: m.cc, flag: m.flag, country: m.country, count: 1 });
-        return { ip: r.ip, ...m };
+        return { ip: r.ip, sessions: Number(r.sessions) || 1, ...m };
       });
+      const totalSessions = rows.reduce((acc, r) => acc + (r.sessions || 1), 0);
       const countries = Array.from(ccMap.values()).sort((a, b) => (b.count - a.count) || a.country.localeCompare(b.country));
       let activeCc = (STATE.ipGeoFilter && STATE.ipGeoFilter[gk]) || 'ALL';
       if (activeCc !== 'ALL' && !ccMap.has(activeCc)) {
@@ -1197,10 +1198,10 @@
           <div class="ip-geo-user">
             <b>${esc(g.user)}</b>${g.proto ? `<span class="ip-geo-proto">${esc(g.proto)}</span>` : ''}
           </div>
-          <span class="ip-geo-cnt">${rows.length} ${rows.length === 1 ? 'IP' : 'IPs'}</span>
+          <span class="ip-geo-cnt">${rows.length} ${rows.length === 1 ? 'IP' : 'IPs'}${totalSessions > rows.length ? ` · ${totalSessions} sessions` : ''}</span>
         </div>
         <div class="ip-geo-filter">${filterHtml}</div>
-        <div class="ip-geo-wrap">${rows.map(r => `<span class="ip-geo-chip" data-cc="${esc(r.cc)}"${activeCc !== 'ALL' && activeCc !== r.cc ? ' hidden' : ''}><span class="ip-flag">${esc(r.flag)}</span><span class="ip-addr">${esc(r.ip)}</span><span class="ip-co">${esc(r.country)}</span></span>`).join('')}</div>
+        <div class="ip-geo-wrap">${rows.map(r => `<span class="ip-geo-chip" data-cc="${esc(r.cc)}"${activeCc !== 'ALL' && activeCc !== r.cc ? ' hidden' : ''}><span class="ip-flag">${esc(r.flag)}</span><span class="ip-addr">${esc(r.ip)}</span><span class="ip-co">${esc(r.country)}</span>${r.sessions > 1 ? `<span class="ip-sess">${r.sessions} sessions</span>` : ''}</span>`).join('')}</div>
       </div>`;
     }).join('')}</div>`;
   }
@@ -1711,6 +1712,7 @@
         user: u.username,
         items: u.ips.map(ip => ({
           ip,
+          sessions: (u.ip_counts && Number(u.ip_counts[ip])) || 1,
           geo: (u.ip_geo && u.ip_geo[ip]) || null,
           isp: (u.ip_isps && u.ip_isps[ip]) || '',
         })),

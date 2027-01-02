@@ -752,6 +752,7 @@ def overlay_live_items(data: dict[str, Any], snap_key: str, id_field: str, is_vi
         if r.get("status") == "disabled" or is_viewer:
             r["online"] = 0
             r["ips"] = []
+            r["ip_counts"] = {}
             r["bps"] = 0
             r["ip_isps"] = {}
             r["ip_geo"] = {}
@@ -762,8 +763,10 @@ def overlay_live_items(data: dict[str, Any], snap_key: str, id_field: str, is_vi
         else:
             live = live_map.get(r.get(id_field, ""), {})
             ips = list(live.get("ips", []))
+            raw_counts = live.get("ip_counts") or {}
             r["online"] = int(live.get("online", 0))
             r["ips"] = ips
+            r["ip_counts"] = {ip: int(raw_counts[ip]) for ip in ips if raw_counts.get(ip)}
             r["bps"] = int(live.get("bps", 0))
             live_lo = int(live.get("last_online", 0) or 0)
             db_lo = int(r.get("last_online", 0) or 0)
