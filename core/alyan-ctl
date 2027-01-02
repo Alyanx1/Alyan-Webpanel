@@ -840,7 +840,7 @@ def build_cfg_dict(conn: sqlite3.Connection) -> dict:
     ziv["installed"] = ZIVPN_BIN.exists()
     iface = get_setting(conn, "iface", "eth0")
     snap = read_live_snapshot()
-    vps_bw = snap.get("vps_bw") or bw_guard.get_summary(
+    vps_bw = bw_guard.get_summary(
         conn, iface, int(snap.get("rx_total", 0)), int(snap.get("tx_total", 0))
     )
     return {
