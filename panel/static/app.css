@@ -1045,6 +1045,9 @@ td { padding: 11px 14px; border-top: 1px solid var(--line); font-family: var(--f
 }
 
 /* ─── Security Geo-Firewall Bay (Desktop Table + Mobile Cards · Zero Jitter) ─── */
+.pill.ember { height: auto; perspective: none; cursor: default; }
+.chips, .sec-stats-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mod-h-txt { display: grid; gap: 2px; min-width: 0; }
 .ico-sec .sec-ring { transform-origin: 12px 12px; animation: engPulse 2.4s ease-in-out infinite; }
 .sec-guard-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;

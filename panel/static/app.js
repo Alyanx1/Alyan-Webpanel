@@ -4138,7 +4138,7 @@
       'FIREWALL · GEO-LOCK GUARD',
       'Security',
       'Out-of-country auto-kick (1–2s), 30m edge ban logs & per-account SSH/Xray lock',
-      `<div class="chips" id="secSumPills"></div>`
+      `<div class="sec-stats-bar" id="secSumPills"></div>`
     );
 
     mountViewHtml(`
@@ -4147,7 +4147,7 @@
           <div class="sec-guard-ic">${ic('security')}</div>
           <div>
             <b>Geo-Country Auto-Kick Guard <span class="pill" id="secGuardPill"></span></b>
-            <span class="sec-desc">Protected SSH &amp; Xray accounts reject non-allowed countries in 1–2s + 30m ban (0 disruption to allowed users)</span>
+            <span class="sec-desc">Protected SSH &amp; Xray accounts kick foreign IPs in 1–2s + 30m ban (0 disruption to allowed users)</span>
           </div>
         </div>
         <div class="sec-guard-r">
@@ -4158,8 +4158,10 @@
 
       <section class="mod" style="margin-bottom:14px">
         <div class="mod-h">
-          <h3>${ic('globe')}<span>Allowed Countries (Whitelist)</span></h3>
-          <span class="sub">Ticked = Allowed · Unticked = Auto-Blocked</span>
+          <div class="mod-h-txt">
+            <h3>${ic('globe')}<span>Allowed Countries (Whitelist)</span></h3>
+            <span class="sub">Ticked = Allowed · Unticked = Auto-Blocked</span>
+          </div>
         </div>
         <div class="sec-sel-strip" id="secSelStrip"></div>
         <div class="sec-toolbar">
@@ -4180,7 +4182,9 @@
 
       <section class="mod" style="margin-bottom:14px">
         <div class="mod-h">
-          <h3>${ic('alert')}<span>Blocked IPs &amp; 30-Min Ban Logs</span></h3>
+          <div class="mod-h-txt">
+            <h3>${ic('alert')}<span>Blocked IPs &amp; 30-Min Ban Logs</span></h3>
+          </div>
           <div class="chips">
             <button class="btn sm" id="btnSecClearExp" type="button" ${isSuper ? '' : 'disabled'}>Clear Expired</button>
             <button class="btn sm btn-danger" id="btnSecClearAll" type="button" ${isSuper ? '' : 'disabled'}>Clear Logs</button>
@@ -4191,7 +4195,10 @@
 
       <section class="mod">
         <div class="mod-h">
-          <h3>${ic('lock')}<span>Protected Accounts (Apply Geo-Lock)</span></h3>
+          <div class="mod-h-txt">
+            <h3>${ic('lock')}<span>Protected Accounts (Apply Geo-Lock)</span></h3>
+            <span class="sub">Sirf selected SSH/Xray accounts par Geo-Lock apply hoga</span>
+          </div>
           <button class="btn sm btn-flame" id="btnSecSaveAccts" type="button" ${isSuper ? '' : 'disabled'}>${ic('check')}<span>Save Accounts</span></button>
         </div>
         <div class="sec-toolbar" style="margin-bottom:10px">
